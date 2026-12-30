@@ -52,7 +52,7 @@ func earliestHold(held []connect.HeldProxy) time.Time {
 func proxyHealthVerdict(uptime, confirmDelay time.Duration, counts proxyHealthDisplayCounts, earliest time.Time) string {
 	up, dead, degraded, held := counts.up, counts.dead, counts.degraded, counts.held
 	down := dead + degraded
-	waiting := counts.connecting + counts.parked
+	waiting := counts.connecting + counts.parked + counts.loginFailing
 	total := up + down + held + waiting
 	heldNote := ""
 	if held > 0 {
@@ -61,6 +61,9 @@ func proxyHealthVerdict(uptime, confirmDelay time.Duration, counts proxyHealthDi
 	var waitingParts []string
 	if counts.connecting > 0 {
 		waitingParts = append(waitingParts, fmt.Sprintf("%d connecting", counts.connecting))
+	}
+	if counts.loginFailing > 0 {
+		waitingParts = append(waitingParts, fmt.Sprintf("%d failing to log in", counts.loginFailing))
 	}
 	if counts.parked > 0 {
 		waitingParts = append(waitingParts, fmt.Sprintf("%d waiting to reconnect", counts.parked))

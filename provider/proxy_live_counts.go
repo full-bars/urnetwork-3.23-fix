@@ -54,7 +54,8 @@ func proxySummaryCounts(px SnapshotProxies, err error) string {
 	}
 	line("Total proxies:", px.Up+px.Connecting+px.Degraded+px.Dead+px.Held+px.Parked)
 	line("Up:", px.Up)
-	line("Connecting:", px.Connecting)
+	line("Connecting:", px.Connecting-px.LoginFailing)
+	line("Failing to log in:", px.LoginFailing)
 	line("Dropped:", px.Degraded)
 	line("Dead:", px.Dead)
 	line("Held by platform:", px.Held)
@@ -70,6 +71,6 @@ func proxyActivityCounts(px SnapshotProxies, err error) string {
 	if err != nil {
 		return "Proxy counts: n/a (" + liveCountsUnavailable(err) + ")"
 	}
-	return fmt.Sprintf("Up: %d | Connecting: %d | Dropped: %d | Dead: %d | Held by platform: %d | Held by trim cap: %d",
-		px.Up, px.Connecting, px.Degraded, px.Dead, px.Held, px.Parked)
+	return fmt.Sprintf("Up: %d | Connecting: %d | Login failing: %d | Dropped: %d | Dead: %d | Held by platform: %d | Held by trim cap: %d",
+		px.Up, px.Connecting-px.LoginFailing, px.LoginFailing, px.Degraded, px.Dead, px.Held, px.Parked)
 }

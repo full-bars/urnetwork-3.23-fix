@@ -18,6 +18,7 @@ func TestProxySummaryCounts(t *testing.T) {
 	want := "  Total proxies:      1000\n" +
 		"  Up:                 100\n" +
 		"  Connecting:         0\n" +
+		"  Failing to log in:  0\n" +
 		"  Dropped:            400\n" +
 		"  Dead:               0\n" +
 		"  Held by platform:   0\n" +

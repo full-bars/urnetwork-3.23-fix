@@ -111,8 +111,8 @@ func healthSummaryLine(uptime, profile string, heapMiB, sysMiB uint64, goroutine
 // formatProxyHealthSummaryLine builds the [health][proxies] summary line. The
 // transition events are reported on their own lines by proxyEventLines.
 func formatProxyHealthSummaryLine(counts proxyHealthDisplayCounts, sinceStart string) string {
-	return fmt.Sprintf("❤️ [health][proxies] up=%d dead=%d degraded=%d held=%d connecting=%d parked=%d (since-start %s)",
-		counts.up, counts.dead, counts.degraded, counts.held, counts.connecting, counts.parked, sinceStart)
+	return fmt.Sprintf("❤️ [health][proxies] up=%d dead=%d degraded=%d held=%d connecting=%d parked=%d login_failing=%d (since-start %s)",
+		counts.up, counts.dead, counts.degraded, counts.held, counts.connecting, counts.parked, counts.loginFailing, sinceStart)
 }
 
 // formatTrafficTotalLine builds the [traffic] total line. Proxies serving a

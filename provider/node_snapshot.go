@@ -428,15 +428,17 @@ type SnapshotProxies struct {
 	// DirectState is the direct connection's own state (up, connecting,
 	// dropped, dead, held, or none). It is never part of the counts below. A
 	// provider that omits it still counts direct as a proxy.
-	DirectState  string `json:"direct_state,omitempty"`
-	Up           int    `json:"up"`
-	Degraded     int    `json:"degraded"`
-	Connecting   int    `json:"connecting"`
-	Dead         int    `json:"dead"`
-	Parked       int    `json:"parked,omitempty"`
-	Held         int    `json:"held,omitempty"`
-	HeldUntilMin int64  `json:"held_until_min,omitempty"`
-	HeldUntilMax int64  `json:"held_until_max,omitempty"`
+	DirectState string `json:"direct_state,omitempty"`
+	Up          int    `json:"up"`
+	Degraded    int    `json:"degraded"`
+	Connecting  int    `json:"connecting"`
+	// LoginFailing is the part of Connecting whose latest login failed.
+	LoginFailing int   `json:"login_failing,omitempty"`
+	Dead         int   `json:"dead"`
+	Parked       int   `json:"parked,omitempty"`
+	Held         int   `json:"held,omitempty"`
+	HeldUntilMin int64 `json:"held_until_min,omitempty"`
+	HeldUntilMax int64 `json:"held_until_max,omitempty"`
 	// HeldWhy is the held clients per cause. Omitted while nothing is held or
 	// the platform does not say why.
 	HeldWhy *SnapshotHeldWhy `json:"held_why,omitempty"`
@@ -1600,6 +1602,7 @@ func productionSnapshotSources() snapshotSources {
 			}
 			dead, degraded, connecting = withoutDirectEntries(dead), withoutDirectEntries(degraded), withoutDirectEntries(connecting)
 			sp := SnapshotProxies{SavedUnreached: connect.SavedProxyUnreached(), DirectState: directState, Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
+			sp.LoginFailing = min(len(withoutDirectEntries(connect.ProxyLoginFailing())), sp.Connecting)
 			for _, hold := range withoutDirectHeld(platformHolds) {
 				sp.Held++
 				until := hold.Until.Unix()

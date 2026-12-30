@@ -29,7 +29,8 @@ func proxyPoolBreakdown(p SnapshotProxies) proxyPool {
 		b.NotConnected += n
 		b.Parts = append(b.Parts, fmt.Sprintf("%d %s", n, label))
 	}
-	add(p.Connecting, "connecting")
+	add(p.Connecting-p.LoginFailing, "connecting")
+	add(p.LoginFailing, "failing to log in")
 	add(p.Held, "held by the platform")
 	add(p.Degraded, "dropped")
 	add(p.Dead, "dead")

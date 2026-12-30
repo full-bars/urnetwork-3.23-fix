@@ -316,8 +316,10 @@ type SnapshotProxies struct {
 	Up         int              `json:"up"`
 	Degraded   int              `json:"degraded"`
 	Connecting int              `json:"connecting"`
-	Dead       int              `json:"dead"`
-	Parked     *int             `json:"parked,omitempty"`
+	// LoginFailing is the part of Connecting whose latest login failed.
+	LoginFailing int  `json:"login_failing,omitempty"`
+	Dead         int  `json:"dead"`
+	Parked       *int `json:"parked,omitempty"`
 	// A provider that predates trim reporting omits these; zeros then mean
 	// "not reported", never "uncapped".
 	TrimReported  bool   `json:"trim_reported,omitempty"`

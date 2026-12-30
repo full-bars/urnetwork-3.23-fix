@@ -52,7 +52,7 @@ func TestProxyHealthDisplayCountsConnectingAndParked(t *testing.T) {
 		t.Fatalf("connecting %d parked %d, want 2/1", c.connecting, c.parked)
 	}
 	line := formatProxyHealthSummaryLine(c, "x")
-	want := "❤️ [health][proxies] up=1 dead=0 degraded=0 held=0 connecting=2 parked=1 (since-start x)"
+	want := "❤️ [health][proxies] up=1 dead=0 degraded=0 held=0 connecting=2 parked=1 login_failing=0 (since-start x)"
 	if line != want {
 		t.Fatalf("summary = %q, want %q", line, want)
 	}

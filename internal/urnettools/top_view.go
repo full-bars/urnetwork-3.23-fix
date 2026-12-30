@@ -1039,8 +1039,15 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 		n     int
 		fill  tui.Style
 	}{
-		{"connected", p.Up, th.OK}, {"connecting", p.Connecting, th.Dim},
+		{"connected", p.Up, th.OK}, {"connecting", p.Connecting - p.LoginFailing, th.Dim},
 		{"dropped", p.Degraded, th.Warn}, {"dead", p.Dead, th.Bad},
+	}
+	if p.LoginFailing > 0 {
+		bars = append(bars, struct {
+			label string
+			n     int
+			fill  tui.Style
+		}{"login failing", p.LoginFailing, th.Warn})
 	}
 	if p.Held > 0 {
 		bars = append(bars, struct {

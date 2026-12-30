@@ -204,3 +204,11 @@ func TestDirectIsNamedAndNeverCounted(t *testing.T) {
 		t.Errorf("older provider coverage up = %d, want 1", got)
 	}
 }
+
+func TestProxyPoolSplitsOutFailedLogins(t *testing.T) {
+	got := statusProxyText(SnapshotProxies{Up: 80, Connecting: 20, LoginFailing: 5})
+	want := "80 connected, 20 not connected: 15 connecting, 5 failing to log in"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

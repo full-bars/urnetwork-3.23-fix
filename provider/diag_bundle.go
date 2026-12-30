@@ -99,7 +99,9 @@ type diagStats struct {
 	ProxyDead       int
 	ProxyHeld       int
 	ProxyTrimHeld   int
-	HeldEarliest    time.Time
+	// ProxyLoginFailing is the part of ProxyConnecting whose latest login failed.
+	ProxyLoginFailing int
+	HeldEarliest      time.Time
 
 	// Version and restart history, from the node snapshot.
 	PreviousVersion string
@@ -258,6 +260,7 @@ func collectDiagStats() diagStats {
 		st.ProxyUp = snap.Proxies.Up
 		st.ProxyDegraded = snap.Proxies.Degraded
 		st.ProxyConnecting = snap.Proxies.Connecting
+		st.ProxyLoginFailing = snap.Proxies.LoginFailing
 		st.ProxyDead = snap.Proxies.Dead
 		st.ProxyHeld = snap.Proxies.Held
 		// the snapshot calls the proxies the trim cap holds back "parked"
@@ -821,8 +824,8 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 		w("  %s\n", clause)
 	}
 	if before.ProxiesKnown {
-		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d held by the platform, %d held by the trim cap\n",
-			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyHeld, before.ProxyTrimHeld)
+		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d held by the platform, %d held by the trim cap (%d of the connecting ones are failing to log in)\n",
+			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyHeld, before.ProxyTrimHeld, before.ProxyLoginFailing)
 	}
 	if len(before.TopErrors) > 0 {
 		w("  Top proxy error reasons (cumulative since start):\n")
@@ -960,7 +963,7 @@ func diagVerdictLine(st diagStats, now time.Time) string {
 	}
 	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, proxyHealthDisplayCounts{
 		up: st.ProxyUp, dead: st.ProxyDead, degraded: st.ProxyDegraded, held: st.ProxyHeld,
-		connecting: st.ProxyConnecting, serving: serving,
+		connecting: st.ProxyConnecting - st.ProxyLoginFailing, loginFailing: st.ProxyLoginFailing, serving: serving,
 	}, st.HeldEarliest)
 	line = strings.TrimPrefix(line, "❤️ [health] Verdict: ")
 	if line == "" {

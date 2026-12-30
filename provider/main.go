@@ -2184,6 +2184,7 @@ func (d *proxyHealthDisplay) events(connections, disconnections int) (newConnect
 type proxyHealthDisplayCounts struct {
 	up, dead, degraded, held int
 	connecting, parked       int
+	loginFailing             int
 	serving                  int
 	clients                  int64
 }
@@ -2206,7 +2207,8 @@ func proxyDisplayCounts(report connect.ProxyHealthReport, health map[string]conn
 			c.held++
 		}
 	}
-	c.connecting = len(withoutDirectEntries(report.Connecting))
+	c.loginFailing = len(withoutDirectEntries(report.LoginFailing))
+	c.connecting = len(withoutDirectEntries(report.Connecting)) - c.loginFailing
 	c.parked = len(withoutDirectEntries(report.Parked))
 	return c
 }
@@ -4103,6 +4105,11 @@ func provide(opts docopt.Opts) {
 						<-slowRetrySemaphore
 					}
 					if proxySettings != nil {
+						// status shows a failed login as such instead of as
+						// connecting; a slow attempt has not failed
+						if !cutShortByDeadline {
+							connect.NoteProxyLogin(proxySettings.Index, err)
+						}
 						if err == nil {
 							globalProvenProxies.MarkSucceeded(proxySettings.Key())
 							globalProxyFailureHistory.Reset(proxySettings.Key())

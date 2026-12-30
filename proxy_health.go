@@ -271,6 +271,7 @@ type proxyHealth struct {
 	lastSeenUp      bool      // currentlyUp as of the previous heartbeat (baseline)
 	deadLogged      bool      // a confirmed-dead event has been emitted for this proxy
 	heldDrop        bool      // the last drop was a platform client limit hold
+	loginFailing    bool      // the latest login or connect attempt failed, and none has worked since
 	bw              *ProxyBandwidth
 	failures        ProxyFailureCounters
 	lastError       string
@@ -353,6 +354,8 @@ type ProxyHealthReport struct {
 	// to the proxy identity key (ProxySettings.Key()) its persisted counter
 	// total is stored under.
 	BandwidthIdentities map[string]string
+	// LoginFailing is the part of Connecting whose latest attempt failed.
+	LoginFailing []string
 }
 
 var (
@@ -426,6 +429,7 @@ func RegisterProxy(index int, address, key string) {
 	h.key = key
 	h.connecting = true
 	h.connectingSince = time.Now()
+	h.loginFailing = false
 	proxyHealthByKey[key] = h
 	proxyVitalsTransition(nil, h)
 	// A re-registration keeps whatever bandwidth record the slot already has,
@@ -572,6 +576,7 @@ func markProxyUp(index int) {
 		}
 		h.heldDrop = false
 		h.currentlyUp = true
+		h.loginFailing = false
 		h.everUp = true
 		h.connecting = false
 		h.connectingSince = time.Time{}
@@ -687,7 +692,42 @@ func RecordProxyAuthFailure(index int, err error) {
 		}
 		h.lastError = errStr
 		h.lastErrorAt = time.Now()
+		h.loginFailing = err != nil && !h.currentlyUp
 	}
+}
+
+// NoteProxyLogin records the outcome of one login attempt, for display only. It
+// moves no failure counter, so nothing that evicts or retries a proxy changes.
+// A proxy stays in the connecting set while it retries; ProxyLoginFailing says
+// which of those last failed.
+func NoteProxyLogin(index int, err error) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	h, ok := proxyHealthByIndex[index]
+	if !ok {
+		return
+	}
+	h.loginFailing = err != nil && !h.currentlyUp
+	if err != nil {
+		h.lastError = proxyHealthErrorSummary(err)
+		h.lastErrorAt = time.Now()
+	}
+}
+
+// ProxyLoginFailing returns the entries of the connecting proxies whose latest
+// attempt failed. Proxies waiting under the reconnect budget are not in it.
+func ProxyLoginFailing() []string {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	now := time.Now()
+	var entries []string
+	for _, idx := range sortedIndicesLocked() {
+		h := proxyHealthByIndex[idx]
+		if h.loginFailing && !h.parked && !h.currentlyUp && h.clientLimitUntil(now).IsZero() && h.connectingActive(now) {
+			entries = append(entries, formatProxyEntry(idx, h.address))
+		}
+	}
+	return entries
 }
 
 // RecordProxyCredentialRefusal counts one definitive refusal of the proxy's
@@ -1477,6 +1517,9 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 			// instance inherits its predecessor's everUp/downSince and must not
 			// read as degraded while its fresh connection attempt is running.
 			r.Connecting = append(r.Connecting, formatProxyEntry(idx, h.address))
+			if h.loginFailing {
+				r.LoginFailing = append(r.LoginFailing, formatProxyEntry(idx, h.address))
+			}
 		case h.everUp:
 			r.Degraded = append(r.Degraded, formatProxyErrorEntry(idx, h.address, &h.failures, h.lastError, h.lastErrorAt))
 		default:

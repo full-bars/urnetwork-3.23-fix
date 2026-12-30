@@ -1124,7 +1124,7 @@ steps.
 In addition to the main `[health]` line, when running with a proxy list the provider emits proxy health lines:
 
 ```
-❤️ [health][proxies] up=%d dead=%d degraded=%d held=%d connecting=%d parked=%d (since-start %s)
+❤️ [health][proxies] up=%d dead=%d degraded=%d held=%d connecting=%d parked=%d login_failing=%d (since-start %s)
 ❤️ [health] Last 5 minutes: 2 proxy connections, 1 disconnection
 ❤️ [health] Since restart: 42 proxy connections, 7 disconnections
 [health][proxies] unreachable (dead): proxy[112] (203.0.113.11:1081), proxy[266] (203.0.113.14:1081), ... (+2 more)
@@ -1141,10 +1141,11 @@ Held identities wait for the platform limit on concurrent clients and appear sep
 | `held` | Slots that wait on the platform's concurrent client limit. They are neither up nor down, and they are not a proxy fault. The field comes after the older ones, so a parser of the leading fields keeps working. |
 | `connecting` | Proxies still in their connect window. They are neither up nor down. |
 | `parked` | Proxies that wait their turn to reconnect. They are neither up nor down. |
+| `login_failing` | Proxies in their connect window whose latest login or connection attempt failed. They are not in `connecting`. After 65 minutes without success they are `dead`. |
 | `Last …` | Events since the previous heartbeat, over the real heartbeat interval (default 5 minutes). A proxy connection is a proxy that became up; a first connection counts, including those made during startup before the first heartbeat. A disconnection is a proxy that was up and dropped, also when it came back before the next heartbeat. A never-connected proxy that turns dead is not a disconnection. |
 | `Since restart` | The same connection and disconnection events counted since the process started. |
 
-The one-line `❤️ [health] Verdict:` that follows counts held, connecting and parked slots in its total and names them. It says "all" only when every proxy is up:
+The one-line `❤️ [health] Verdict:` that follows counts held, connecting, failing-to-log-in and parked slots in its total and names them. It says "all" only when every proxy is up:
 
 ```
 ❤️ [health] Verdict: healthy — 1000 of 2000 proxies up, 12 serving a client now, 1000 of 2000 on a platform client limit hold (not a proxy fault, the first lifts at 14:05).
