@@ -1819,6 +1819,13 @@ func renderExtenderRoleMetrics(snapshot extenderRoleSnapshot) string {
 			connect.PrometheusLabelValue(carrier), byteStats.EgressBytesV4)
 		fmt.Fprintf(&b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"egress\",family=\"v6\"} %d\n",
 			connect.PrometheusLabelValue(carrier), byteStats.EgressBytesV6)
+		// a webrtc peer address is not always readable
+		if carrier == connect.ExtenderCarrierWebRtc {
+			fmt.Fprintf(&b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"ingress\",family=\"unknown\"} %d\n",
+				connect.PrometheusLabelValue(carrier), byteStats.IngressBytes-byteStats.IngressBytesV4-byteStats.IngressBytesV6)
+			fmt.Fprintf(&b, "urnet_extender_carrier_bytes_total{carrier=%s,direction=\"egress\",family=\"unknown\"} %d\n",
+				connect.PrometheusLabelValue(carrier), byteStats.EgressBytes-byteStats.EgressBytesV4-byteStats.EgressBytesV6)
+		}
 	}
 	fmt.Fprintf(&b, "# HELP urnet_extender_carrier_connections Relayed connections open now over each extender carrier and family.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_carrier_connections gauge\n")
@@ -1828,6 +1835,10 @@ func renderExtenderRoleMetrics(snapshot extenderRoleSnapshot) string {
 			connect.PrometheusLabelValue(carrier), byteStats.LiveConnsV4)
 		fmt.Fprintf(&b, "urnet_extender_carrier_connections{carrier=%s,family=\"v6\"} %d\n",
 			connect.PrometheusLabelValue(carrier), byteStats.LiveConnsV6)
+		if carrier == connect.ExtenderCarrierWebRtc {
+			fmt.Fprintf(&b, "urnet_extender_carrier_connections{carrier=%s,family=\"unknown\"} %d\n",
+				connect.PrometheusLabelValue(carrier), byteStats.LiveConns-byteStats.LiveConnsV4-byteStats.LiveConnsV6)
+		}
 	}
 	fmt.Fprintf(&b, "# HELP urnet_extender_tcp_retry_total Attempts to take tcp 443 after a bind failure.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_tcp_retry_total counter\n")

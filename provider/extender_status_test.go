@@ -257,7 +257,8 @@ func TestExtenderMetricsCarrierFamilySplit(t *testing.T) {
 		}
 	}
 
-	// Verify cardinality: exactly 4 carriers * 2 directions * 2 families = 16 bytes series
+	// Verify cardinality: 4 ports and webrtc, 2 directions, 2 families, plus
+	// the unknown family of webrtc: 22 byte series and 11 connection series
 	lines := strings.Split(text, "\n")
 	byteSeriesCount := 0
 	connSeriesCount := 0
@@ -269,11 +270,11 @@ func TestExtenderMetricsCarrierFamilySplit(t *testing.T) {
 			connSeriesCount++
 		}
 	}
-	if byteSeriesCount != 16 {
-		t.Errorf("urnet_extender_carrier_bytes_total series count = %d, want 16", byteSeriesCount)
+	if byteSeriesCount != 22 {
+		t.Errorf("urnet_extender_carrier_bytes_total series count = %d, want 22", byteSeriesCount)
 	}
-	if connSeriesCount != 8 {
-		t.Errorf("urnet_extender_carrier_connections series count = %d, want 8", connSeriesCount)
+	if connSeriesCount != 11 {
+		t.Errorf("urnet_extender_carrier_connections series count = %d, want 11", connSeriesCount)
 	}
 }
 

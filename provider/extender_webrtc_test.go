@@ -138,10 +138,14 @@ func TestExtenderRoleListsWebRtcOnlyWithAClient(t *testing.T) {
 		t.Fatalf("response carriers = %v", response.Carriers)
 	}
 	snapshot := role.snapshot()
+	// the stream is counted on webrtc and on no port
 	for carrier, count := range snapshot.CarrierServedCounts {
-		if count != 0 {
+		if count != 0 && carrier != connect.ExtenderCarrierWebRtc {
 			t.Fatalf("a webrtc stream was counted on %s", carrier)
 		}
+	}
+	if snapshot.CarrierServedCounts[connect.ExtenderCarrierWebRtc] == 0 {
+		t.Fatalf("the webrtc stream was not counted: %v", snapshot.CarrierServedCounts)
 	}
 
 	role.detachWebRtc(extenderManager)

@@ -63,7 +63,7 @@ func (self *ExtenderServer) relayDatagram(
 	}
 	defer forwardConn.Close()
 
-	family := clientAddressFamily(clientAddress)
+	family := relayFamily(ctx, clientAddress)
 	self.noteRelayedConnOpen(ctx, family)
 	defer self.noteRelayedConnClose(ctx, family)
 
@@ -102,21 +102,7 @@ func (self *ExtenderServer) relayDatagram(
 			// the O1 counters cover every carrier, datagrams included
 			self.ingressByteCount.Add(int64(n))
 			self.ingressReadCount.Add(1)
-
-			// per-carrier byte count
-			carrier := extenderContextCarrier(ctx)
-			if carrier == "" {
-				carrier = ExtenderCarrierTcp443
-			}
-			if cIdx, ok := extenderCarrierPortIndex(carrier); ok {
-				self.ingressByteCountByCarrier[cIdx].Add(uint64(n))
-				self.ingressReadCountByCarrier[cIdx].Add(1)
-				if family == "v4" {
-					self.ingressByteCountByCarrierV4[cIdx].Add(uint64(n))
-				} else {
-					self.ingressByteCountByCarrierV6[cIdx].Add(uint64(n))
-				}
-			}
+			self.noteRelayedIngress(ctx, family, n)
 
 			if _, err := forwardConn.Write(buffer[:n]); err != nil {
 				self.reportError("datagram relay write destination", err)
@@ -141,21 +127,7 @@ func (self *ExtenderServer) relayDatagram(
 			// the answer side of the same relay, on the egress counters
 			self.egressByteCount.Add(int64(n))
 			self.egressReadCount.Add(1)
-
-			// per-carrier byte count
-			carrier := extenderContextCarrier(ctx)
-			if carrier == "" {
-				carrier = ExtenderCarrierTcp443
-			}
-			if cIdx, ok := extenderCarrierPortIndex(carrier); ok {
-				self.egressByteCountByCarrier[cIdx].Add(uint64(n))
-				self.egressReadCountByCarrier[cIdx].Add(1)
-				if family == "v4" {
-					self.egressByteCountByCarrierV4[cIdx].Add(uint64(n))
-				} else {
-					self.egressByteCountByCarrierV6[cIdx].Add(uint64(n))
-				}
-			}
+			self.noteRelayedEgress(ctx, family, n)
 
 			if err := writer.Write(clientConn, buffer[:n]); err != nil {
 				// An oversized reply is dropped rather than ending the relay:

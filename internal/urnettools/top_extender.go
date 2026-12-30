@@ -189,6 +189,10 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 			down + tui.Bytes(float64(c.IngressBytesV4)) + " " + up + tui.Bytes(float64(c.EgressBytesV4)), topInfo})
 		rows = append(rows, topExtenderRow{"  ipv6",
 			down + tui.Bytes(float64(c.IngressBytesV6)) + " " + up + tui.Bytes(float64(c.EgressBytesV6)), topInfo})
+		if in, out, _, _ := c.unknownFamily(); in > 0 || out > 0 {
+			rows = append(rows, topExtenderRow{"  other",
+				down + tui.Bytes(float64(in)) + " " + up + tui.Bytes(float64(out)) + " family unknown", topInfo})
+		}
 	}
 	rows = append(rows, topExtenderRow{"served", extenderServedText(r.Served), topInfo})
 	return rows
