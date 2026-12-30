@@ -261,6 +261,8 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 				t.dead++
 			case connect.ProxyCellParked:
 				t.parked++
+			case connect.ProxyCellHeld:
+				t.held++
 			}
 		}
 		t.online = t.up + t.degraded
@@ -272,6 +274,13 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 		for _, c := range m.proxyCells {
 			if c.index != 0 && c.state == connect.ProxyCellParked {
 				t.parked++
+			}
+		}
+	}
+	if t.held == 0 {
+		for _, c := range m.proxyCells {
+			if c.index != 0 && c.state == connect.ProxyCellHeld {
+				t.held++
 			}
 		}
 	}

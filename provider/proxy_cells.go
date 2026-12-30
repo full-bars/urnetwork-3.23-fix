@@ -21,7 +21,7 @@ import (
 //
 //	[indexLo, indexHi, state<<5|bucket, clients]
 //
-// state is one of connect.ProxyCellUp..ProxyCellParked; bucket is 0..7; clients
+// state is one of connect.ProxyCellUp..ProxyCellHeld; bucket is 0..7; clients
 // is capped at 255. The whole slice is a base64 string on the JSON wire.
 type proxyCellStore struct {
 	mu               sync.Mutex

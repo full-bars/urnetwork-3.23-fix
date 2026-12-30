@@ -138,3 +138,20 @@ func TestDrawProxyGridLegendFitsWithDirectPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldCellHasItsOwnStateAndCountsOnce(t *testing.T) {
+	if proxyCellStateName(connect.ProxyCellHeld) != "held" {
+		t.Fatalf("held state name = %q", proxyCellStateName(connect.ProxyCellHeld))
+	}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.snap = &NodeSnapshot{Proxies: SnapshotProxies{Up: 1, Held: 1, DirectState: "none"}}
+	m.proxyCells = []proxyCell{
+		{index: 0, state: connect.ProxyCellUp},
+		{index: 1, state: connect.ProxyCellUp},
+		{index: 2, state: connect.ProxyCellHeld},
+	}
+	got := m.probeCoverageTotals()
+	if got.parked != 0 || got.held != 1 || got.total != 2 || got.up != 1 {
+		t.Fatalf("coverage totals = %+v, want held once and parked zero", got)
+	}
+}

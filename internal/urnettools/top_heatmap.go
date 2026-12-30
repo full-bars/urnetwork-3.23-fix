@@ -26,7 +26,7 @@ import (
 // proxyCell is one decoded grid cell from the provider's proxy_cells reply.
 type proxyCell struct {
 	index   int
-	state   uint8 // connect.ProxyCellUp .. ProxyCellParked
+	state   uint8 // connect.ProxyCellUp .. ProxyCellHeld
 	bucket  uint8 // 0..7 throughput bucket
 	clients uint8 // capped at 255
 }
@@ -46,6 +46,8 @@ func proxyCellStateName(state uint8) string {
 		return "dead"
 	case connect.ProxyCellParked:
 		return "parked"
+	case connect.ProxyCellHeld:
+		return "held"
 	}
 	return "unknown"
 }
@@ -62,6 +64,8 @@ func proxyCellSeverity(state uint8) int {
 		return 2
 	case connect.ProxyCellParked:
 		return 0
+	case connect.ProxyCellHeld:
+		return 1
 	}
 	return 1 // up
 }
@@ -554,13 +558,20 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		b.Set(s.x, s.y, tui.Cell{Rune: glyph, Style: upperStyle})
 	}
 
-	// Legend row: counts per state, zero states dimmed.
+	// Legend row: counts per state, zero states dimmed. Held cells have their
+	// own code and are shown once by the held phrase below, never as parked.
 	counts := [5]int{}
+	cellHeld := 0
 	for _, c := range cells {
+		if c.index == 0 {
+			continue
+		}
+		if c.state == connect.ProxyCellHeld {
+			cellHeld++
+			continue
+		}
 		if int(c.state) < len(counts) {
-			if c.index != 0 {
-				counts[c.state]++
-			}
+			counts[c.state]++
 		}
 	}
 	names := []string{"up", "dropped", "connecting", "dead", "parked"}
@@ -581,6 +592,9 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	held := 0
 	if m.snap != nil {
 		held = m.snap.Proxies.Held
+	}
+	if held == 0 {
+		held = cellHeld
 	}
 	type legendChoice struct {
 		names  []string
@@ -751,7 +765,7 @@ func (m *topModel) proxyIPv6ClassFor(c proxyCell) proxyIPv6Class {
 	if c.state == connect.ProxyCellDead {
 		return proxyIPv6ClassDead
 	}
-	if c.state == connect.ProxyCellConnecting || c.state == connect.ProxyCellParked {
+	if c.state == connect.ProxyCellConnecting || c.state == connect.ProxyCellParked || c.state == connect.ProxyCellHeld {
 		return proxyIPv6ClassUnknown
 	}
 	d, ok := m.proxyDetail[c.index]
@@ -819,7 +833,7 @@ func (m *topModel) proxyIPv6Counts() SnapshotProxyIPv6 {
 	}
 	var out SnapshotProxyIPv6
 	for _, c := range m.proxyCells {
-		if c.index == 0 || c.state == connect.ProxyCellDead || c.state == connect.ProxyCellConnecting || c.state == connect.ProxyCellParked {
+		if c.index == 0 || c.state == connect.ProxyCellDead || c.state == connect.ProxyCellConnecting || c.state == connect.ProxyCellParked || c.state == connect.ProxyCellHeld {
 			continue
 		}
 		d, ok := m.proxyDetail[c.index]
@@ -1091,7 +1105,7 @@ func (m *topModel) proxyCellStyleWithUDP(state, bucket uint8, udp proxyUDPClass)
 			return tui.Style{}
 		}
 		return tui.Style{FG: tui.Ansi(4)} // blue
-	case connect.ProxyCellParked:
+	case connect.ProxyCellParked, connect.ProxyCellHeld:
 		return th.Dim
 	}
 	// up: brightness by throughput bucket.
@@ -1119,7 +1133,7 @@ func proxyCellASCII(state uint8) rune {
 		return '-'
 	case connect.ProxyCellDead:
 		return 'x'
-	case connect.ProxyCellParked:
+	case connect.ProxyCellParked, connect.ProxyCellHeld:
 		return ' '
 	}
 	return '.'

@@ -42,3 +42,18 @@ func TestPlatformHoldDoesNotFollowReplacedIdentity(t *testing.T) {
 		t.Fatal("replacement inherited the old identity's hold")
 	}
 }
+
+// A platform hold is its own grid state. Coded as parked, the top legend would
+// count it as parked and then add the snapshot's held count again.
+func TestPlatformHoldIsItsOwnProxyCellState(t *testing.T) {
+	resetProxyHealthForTest()
+	t.Cleanup(resetProxyHealthForTest)
+	RegisterProxy(1, "proxy:1", "proxy:1")
+	b := NewClientLimitBackoff()
+	SetProxyClientLimitBackoff(1, "proxy:1", b)
+	b.status.Set(ClientLimitStatus{Exceeded: true, RetryTime: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)})
+	cells := ProxyCells(time.Now())
+	if len(cells) != 1 || cells[0].State != ProxyCellHeld {
+		t.Fatalf("cells = %+v, want one held cell", cells)
+	}
+}
