@@ -98,7 +98,7 @@ type diagStats struct {
 	ProxyConnecting int
 	ProxyDead       int
 	ProxyHeld       int
-	ProxyParked     int
+	ProxyTrimHeld   int
 	HeldEarliest    time.Time
 
 	// Version and restart history, from the node snapshot.
@@ -260,7 +260,8 @@ func collectDiagStats() diagStats {
 		st.ProxyConnecting = snap.Proxies.Connecting
 		st.ProxyDead = snap.Proxies.Dead
 		st.ProxyHeld = snap.Proxies.Held
-		st.ProxyParked = snap.Proxies.Parked
+		// the snapshot calls the proxies the trim cap holds back "parked"
+		st.ProxyTrimHeld = snap.Proxies.Parked
 		st.ProxyCount = snap.Proxies.Up + snap.Proxies.Degraded + snap.Proxies.Connecting + snap.Proxies.Dead + snap.Proxies.Held + snap.Proxies.Parked
 		st.ProxiesKnown = true
 		st.PreviousVersion = snap.PreviousVersion
@@ -820,8 +821,8 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 		w("  %s\n", clause)
 	}
 	if before.ProxiesKnown {
-		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d held, %d parked\n",
-			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyHeld, before.ProxyParked)
+		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d held by the platform, %d held by the trim cap\n",
+			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyHeld, before.ProxyTrimHeld)
 	}
 	if len(before.TopErrors) > 0 {
 		w("  Top proxy error reasons (cumulative since start):\n")
@@ -959,11 +960,18 @@ func diagVerdictLine(st diagStats, now time.Time) string {
 	}
 	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, proxyHealthDisplayCounts{
 		up: st.ProxyUp, dead: st.ProxyDead, degraded: st.ProxyDegraded, held: st.ProxyHeld,
-		connecting: st.ProxyConnecting, parked: st.ProxyParked, serving: serving,
+		connecting: st.ProxyConnecting, serving: serving,
 	}, st.HeldEarliest)
 	line = strings.TrimPrefix(line, "❤️ [health] Verdict: ")
 	if line == "" {
 		line = "unknown"
+	}
+	if st.ProxyTrimHeld > 0 {
+		verb := "are"
+		if st.ProxyTrimHeld == 1 {
+			verb = "is"
+		}
+		line += fmt.Sprintf(" %d more %s held back by the trim cap.", st.ProxyTrimHeld, verb)
 	}
 	return line
 }

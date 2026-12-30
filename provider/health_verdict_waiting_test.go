@@ -58,10 +58,23 @@ func TestProxyHealthDisplayCountsConnectingAndParked(t *testing.T) {
 	}
 }
 
-func TestDiagVerdictCountsConnectingAndTrimParked(t *testing.T) {
+// A proxy the trim cap holds back is not waiting to reconnect: it was never
+// meant to run. The bundle names the hold and leaves it out of the pool.
+func TestDiagVerdictNamesTrimHeldSeparately(t *testing.T) {
+	line := diagVerdictLine(diagStats{
+		ProxiesKnown: true, ProxyCount: 1000, Uptime: 2 * diagConfirmDelay,
+		ProxyUp: 100, ProxyTrimHeld: 900,
+	}, time.Now())
+	want := "healthy but idle — all 100 proxies up, no customer traffic right now. 900 more are held back by the trim cap."
+	if line != want {
+		t.Fatalf("diag verdict = %q, want %q", line, want)
+	}
+}
+
+func TestDiagVerdictCountsConnecting(t *testing.T) {
 	line := diagVerdictLine(diagStats{
 		ProxiesKnown: true, ProxyCount: 10, Uptime: 2 * diagConfirmDelay,
-		ProxyUp: 5, ProxyConnecting: 3, ProxyParked: 2,
+		ProxyUp: 5, ProxyConnecting: 5,
 	}, time.Now())
 	if strings.Contains(line, "all ") || !strings.Contains(line, "5 of 10 proxies up") {
 		t.Fatalf("diag verdict = %q", line)
