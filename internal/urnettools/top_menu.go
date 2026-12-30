@@ -83,11 +83,10 @@ func (m *topModel) saveSettings() {
 func (m *topModel) menuHandle(ev tcellui.Event) (consumed bool) {
 	switch ev.Kind {
 	case tcellui.EventMouse:
-		// A click closes the menu, so a stray click never leaks a zoom toggle
-		// or a quit from under the overlay.
+		// The menu takes every mouse event, so a click never leaks a zoom
+		// toggle or a quit from under the overlay.
 		if ev.Action == tcellui.MousePress {
-			m.menu = false
-			m.resetLifetimeConfirm = false
+			m.menuClick(ev)
 		}
 		return true
 	case tcellui.EventKey:
@@ -147,6 +146,29 @@ func (m *topModel) menuHandle(ev tcellui.Event) (consumed bool) {
 		return true
 	}
 	return false
+}
+
+func (m *topModel) menuClick(ev tcellui.Event) {
+	r := m.menuRect
+	if ev.X < r.X || ev.X >= r.X+r.W || ev.Y < r.Y || ev.Y >= r.Y+r.H {
+		m.menu = false
+		m.resetLifetimeConfirm = false
+		return
+	}
+	// The last inner line holds the key hints, which cover a row on a very
+	// short terminal.
+	row := ev.Y - r.Y - 1
+	if ev.Button != tcellui.MouseLeft || ev.X == r.X || ev.X == r.X+r.W-1 || row < 0 || row >= topMenuRows || row >= r.H-3 {
+		return
+	}
+	// A click only ever asks for a reset. Confirming stays on the keyboard.
+	m.resetLifetimeConfirm = false
+	m.menuSel = row
+	step := 1
+	if x := m.menuArrowX[row]; ev.X >= x && ev.X < x+2 {
+		step = -1
+	}
+	m.menuCycle(step)
 }
 
 func (m *topModel) menuMove(d int) {
@@ -294,6 +316,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		note = "this terminal draws graphs as tty"
 	}
 	rect := tui.Rect{X: max((b.Width()-w)/2, 0), Y: max((b.Height()-h)/2, 0), W: min(w, b.Width()), H: min(h, b.Height())}
+	m.menuRect = rect
 	panel := b.Sub(rect)
 	panel.Fill(panel.Rect(), ' ', tui.Style{})
 	in := tui.DrawBox(panel, "Menu", th.Frame, th.Border, th.Accent, th.ASCII)
@@ -309,6 +332,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		}
 		x := in.Put(lead+r.label, 0, i, style)
 		vx := max(x+1, 20)
+		m.menuArrowX[i] = rect.X + 1 + vx
 		in.Put(tui.Truncate(left+r.value+right, max(in.Width()-vx, 0), th.ASCII), vx, i, tui.Style{})
 	}
 	hint := hints[min(max(m.menuSel, 0), topMenuRows-1)]

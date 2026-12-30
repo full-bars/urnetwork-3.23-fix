@@ -473,7 +473,7 @@ The style name appears in the legend row when the panel is wide enough; in narro
 
 ## Mouse and keyboard mode
 
-`urnet-tools top` runs the terminal in one of two modes. In mouse mode the terminal reports clicks, hover and the wheel to top, so a click on a footer hint, a page tab or a divider works. In keyboard mode that reporting is off, so the terminal keeps the mouse and its own text selection works with an ordinary drag.
+`urnet-tools top` runs the terminal in one of two modes. In mouse mode the terminal reports clicks, hover and the wheel to top, so a click on a footer hint, a page tab or a divider works. In the `m` menu a click on a row selects it and steps it forward, and a click on its left arrow steps it back. A click on `Capability scan` starts the scan. A reset row still needs uppercase `R`. A click outside the menu closes it. In keyboard mode that reporting is off, so the terminal keeps the mouse and its own text selection works with an ordinary drag.
 
 Press `K` to switch between the two. The footer hint names the mode the key would switch to, and the mode that is on is written at the right end of the same row. A one-line message at the bottom says what changed:
 
