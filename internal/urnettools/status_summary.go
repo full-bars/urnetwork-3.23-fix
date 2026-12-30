@@ -89,6 +89,14 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		if directDown || v.Degraded > 0 || v.Dead > 0 || v.Connecting > 0 || (v.Parked != nil && *v.Parked > 0) {
 			proxy.Level = statusWarn
 		}
+		if d := s.ProxyListDamaged; d != nil {
+			proxy.Level = statusBad
+			what := "saved list damaged, changes not applied: "
+			if d.Off {
+				what = "saved proxies OFF, list damaged: "
+			}
+			proxy.Text = what + sanitizeTerminalText(d.Path, 0) + "; " + proxy.Text
+		}
 	}
 	rows = append(rows, proxy)
 	if s != nil && s.Proxies.UDP != nil {

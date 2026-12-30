@@ -32,6 +32,13 @@ func topAlerts(s *NodeSnapshot, e ExtenderReading, in *NodeInternals, now time.T
 			}
 			add("degraded", topWarn, "Node degraded"+parked, "urnet-tools status")
 		}
+		if d := s.ProxyListDamaged; d != nil {
+			text := "Proxy list damaged"
+			if d.Off {
+				text = "Saved proxies OFF: list damaged"
+			}
+			add("proxy-list", topBad, text, "urnet-tools status")
+		}
 		r := s.Resources
 		if r.OpenFDs != nil && r.FDLimit != nil && *r.FDLimit > 0 && float64(*r.OpenFDs)/float64(*r.FDLimit) > .7 {
 			add("fds", topWarn, "File descriptors above 70%", "urnet-tools status")

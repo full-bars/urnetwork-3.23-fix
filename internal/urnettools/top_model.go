@@ -970,6 +970,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	} else {
 		m.noteChange(now, prev, snap)
 	}
+	m.noteProxyList(now, prev, snap)
 	m.noteActions(now, snap)
 	m.conn = topConnected
 	m.snap = snap
@@ -1184,6 +1185,28 @@ func restartEventText(s *NodeSnapshot) string {
 
 // startedAt is when the provider process started, or fallback when the
 // snapshot does not say.
+// noteProxyList puts a damaged proxy list in the events panel when it appears,
+// and one line when it is gone.
+func (m *topModel) noteProxyList(now time.Time, prev, cur *NodeSnapshot) {
+	var was *ProxyListDamage
+	if prev != nil {
+		was = prev.ProxyListDamaged
+	}
+	d := cur.ProxyListDamaged
+	switch {
+	case d != nil && (was == nil || *was != *d):
+		text := "proxy list damaged, changes not applied"
+		if d.Off {
+			text = "saved proxies are OFF: proxy list damaged"
+		}
+		// the panel lists the later of two same-time events first
+		m.addEvent(now, "fix: repair or move away "+sanitizeTerminalText(d.Path, 0), topBad)
+		m.addEvent(now, text, topBad)
+	case d == nil && was != nil:
+		m.addEvent(now, "proxy list repaired", topGood)
+	}
+}
+
 // topActionBackfill is how far back the first snapshot of a provider run reaches
 // for operator actions, so opening top right after a change still shows it
 // without replaying the whole feed.

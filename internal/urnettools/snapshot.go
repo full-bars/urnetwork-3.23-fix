@@ -21,6 +21,7 @@ import (
 // platform cannot supply, and nil must stay distinguishable from zero.
 type NodeSnapshot struct {
 	IdentityRecovery map[string]uint64      `json:"identity_recovery,omitempty"`
+	ProxyListDamaged *ProxyListDamage       `json:"proxy_list_damaged,omitempty"`
 	V                int                    `json:"v"`
 	Version          string                 `json:"version"`
 	PreviousVersion  *string                `json:"previous_version,omitempty"`
@@ -529,6 +530,32 @@ func printLiveBlock(p Provider, plain bool) {
 	}
 	fmt.Println()
 	fmt.Print(renderLiveBlock(snap, opts, pressureSummaryLine(p.StateDir)))
+	if d := snap.ProxyListDamaged; d != nil {
+		fmt.Println()
+		for _, line := range proxyListDamageLines(d) {
+			fmt.Println(line)
+		}
+	}
+}
+
+// ProxyListDamage mirrors the provider's report of a saved proxy list that
+// cannot be used.
+type ProxyListDamage struct {
+	Path string `json:"path"`
+	Off  bool   `json:"off"`
+}
+
+// proxyListDamageLines says what a damaged proxy list means and what to do.
+func proxyListDamageLines(d *ProxyListDamage) []string {
+	path := sanitizeTerminalText(d.Path, 0)
+	what := "WARNING: the proxy list " + path + " is damaged. Running proxies are unchanged, but a restart starts with the saved proxies OFF."
+	if d.Off {
+		what = "WARNING: the saved proxies are OFF. The proxy list " + path + " is damaged."
+	}
+	return []string{
+		what,
+		"  Repair the file, or move it away and add your proxies again: urnet-tools proxy add <file>",
+	}
 }
 
 // pressureSummaryLine reads the provider's persisted one-sentence pressure

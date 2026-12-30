@@ -5087,6 +5087,7 @@ func provide(opts docopt.Opts) {
 	}
 	var allProxySettings []*connect.ProxySettings
 	var proxyAuthKeys map[string][]string
+	savedProxiesOff := false
 	if proxyFile != "" {
 		proxyFile = expandPath(proxyFile)
 		settings, err := readProxySettingsFromFile(proxyFile)
@@ -5104,6 +5105,7 @@ func provide(opts docopt.Opts) {
 			// The direct slot and the URL proxies still run. The saved list
 			// stays on disk as it is, for the operator to repair.
 			tlog("[proxy] Error: starting without the saved proxies: %v\n", err)
+			savedProxiesOff = true
 		}
 		allProxySettings = settings
 		proxyAuthKeys = authKeys
@@ -5436,6 +5438,12 @@ func provide(opts docopt.Opts) {
 	// the goroutines below run against.
 	reloader.seedRunningAuth(launchSettings)
 	reloader.StartWatcher(ctx)
+	// a proxy file replaces the saved list, so there is nothing to watch then
+	if proxyFile == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			startProxyListWatch(ctx, filepath.Join(home, ".urnetwork", "proxy"), savedProxiesOff)
+		}
+	}
 	go superviseLoop(ctx, "reload_watchdog", func() { reloader.RunReloadWatchdog(ctx, func() time.Time { return nowFn() }) }, nil)
 	// Reconcile against the operator trim cap immediately at startup. The launch
 	// loop above already holds back the worst-graded proxies above the cap

@@ -17,6 +17,7 @@ import (
 // Optional fields are omitted when unknown, never zeroed.
 type NodeSnapshot struct {
 	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
+	ProxyListDamaged *ProxyListDamage  `json:"proxy_list_damaged,omitempty"`
 	V                int               `json:"v"`
 	Version          string            `json:"version"`
 	PreviousVersion  string            `json:"previous_version,omitempty"`
@@ -1357,6 +1358,7 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 
 	snap := &NodeSnapshot{
 		IdentityRecovery: identityRecoveryStatus(),
+		ProxyListDamaged: proxyListDamage.Load(),
 		V:                snapshotSchemaVersion,
 		Version:          c.src.version(),
 		PreviousVersion:  c.src.prevVer(),
