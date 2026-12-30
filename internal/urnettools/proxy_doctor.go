@@ -91,30 +91,32 @@ type doctorThrashCapState struct {
 // ProxyDoctorReport is the structured diagnostic summary printed by
 // `urnet-tools proxy doctor` (and emitted verbatim with --json).
 type ProxyDoctorReport struct {
-	Time               string               `json:"time"`
-	TimeZone           string               `json:"time_zone"`
-	ProviderStartedAt  string               `json:"provider_started_at"`
-	ProviderRunning    *bool                `json:"provider_running,omitempty"`
-	ProviderStartStale bool                 `json:"provider_start_stale,omitempty"`
-	StateDir           string               `json:"state_dir"`
-	CacheCount         int                  `json:"cache_count"`
-	RunningCount       int                  `json:"running_count"`
-	UpCount            int                  `json:"up_count"`
-	NotUpCount         int                  `json:"not_up_count"`
-	BlacklistCount     int                  `json:"blacklist_count"`
-	CachedNotRunning   int                  `json:"cached_not_running_count"`
-	Caps               ProxyDoctorCaps      `json:"caps"`
-	CachedMissing      []ProxyDoctorItem    `json:"cached_not_running"`
-	RunningNotUp       []ProxyDoctorItem    `json:"running_not_up"`
-	Summary            string               `json:"summary"`
-	SummaryCounts      map[string]int       `json:"summary_counts"`
-	CapExplainsAll     bool                 `json:"cap_explains_all"`
-	CapExplanation     string               `json:"cap_explanation,omitempty"`
-	Warnings           []string             `json:"warnings,omitempty"`
-	Verdict            ProxyDoctorVerdict   `json:"verdict"`
-	Traffic            *ProxyDoctorTraffic  `json:"traffic,omitempty"`
-	Platform           *ProxyDoctorPlatform `json:"platform,omitempty"`
-	HeldClients        []ProxyDoctorHeld    `json:"held_clients,omitempty"`
+	Time               string `json:"time"`
+	TimeZone           string `json:"time_zone"`
+	ProviderStartedAt  string `json:"provider_started_at"`
+	ProviderRunning    *bool  `json:"provider_running,omitempty"`
+	ProviderStartStale bool   `json:"provider_start_stale,omitempty"`
+	StateDir           string `json:"state_dir"`
+	CacheCount         int    `json:"cache_count"`
+	RunningCount       int    `json:"running_count"`
+	UpCount            int    `json:"up_count"`
+	// CountsNote says where the up counts come from when they are not live.
+	CountsNote       string               `json:"counts_note,omitempty"`
+	NotUpCount       int                  `json:"not_up_count"`
+	BlacklistCount   int                  `json:"blacklist_count"`
+	CachedNotRunning int                  `json:"cached_not_running_count"`
+	Caps             ProxyDoctorCaps      `json:"caps"`
+	CachedMissing    []ProxyDoctorItem    `json:"cached_not_running"`
+	RunningNotUp     []ProxyDoctorItem    `json:"running_not_up"`
+	Summary          string               `json:"summary"`
+	SummaryCounts    map[string]int       `json:"summary_counts"`
+	CapExplainsAll   bool                 `json:"cap_explains_all"`
+	CapExplanation   string               `json:"cap_explanation,omitempty"`
+	Warnings         []string             `json:"warnings,omitempty"`
+	Verdict          ProxyDoctorVerdict   `json:"verdict"`
+	Traffic          *ProxyDoctorTraffic  `json:"traffic,omitempty"`
+	Platform         *ProxyDoctorPlatform `json:"platform,omitempty"`
+	HeldClients      []ProxyDoctorHeld    `json:"held_clients,omitempty"`
 
 	state    *doctorProxyState
 	urlState *doctorProxyURLState
@@ -399,6 +401,19 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		startedAt += " (stale: provider not running)"
 	}
 
+	var liveCells map[int]ProxyCellDetail
+	countsNote := ""
+	if !providerStartStale {
+		cells, cellsErr := doctorLiveCellsFn(Provider{StateDir: stateDir})
+		if cellsErr == nil {
+			liveCells = cells
+		} else if providerRunning != nil && *providerRunning {
+			// a note, not a warning: it says nothing is wrong with a proxy
+			countsNote = "from the last saved state, because the running provider did not answer"
+		}
+	}
+	applyDoctorLiveHealth(state, liveCells, providerStartStale)
+
 	runningBareAddrs := make(map[string]bool, len(state.Proxies))
 	runningCount := 0
 	upCount := 0
@@ -588,6 +603,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		CacheCount:         len(urlState.Cache),
 		RunningCount:       runningCount,
 		UpCount:            upCount,
+		CountsNote:         countsNote,
 		NotUpCount:         runningCount - upCount,
 		BlacklistCount:     len(urlState.Blacklist),
 		CachedNotRunning:   len(cachedMissing),
@@ -1208,6 +1224,9 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	fmt.Fprintf(out, "  State dir:        %s\n", r.StateDir)
 	fmt.Fprintf(out, "  Cached URLs:      %d\n", r.CacheCount)
 	fmt.Fprintf(out, "  Running proxies:  %d (%d up, %d not up)\n", r.RunningCount, r.UpCount, r.NotUpCount)
+	if r.CountsNote != "" {
+		fmt.Fprintf(out, "    %s\n", r.CountsNote)
+	}
 	fmt.Fprintf(out, "  Blacklisted:      %d\n", r.BlacklistCount)
 
 	fmt.Fprintln(out)
