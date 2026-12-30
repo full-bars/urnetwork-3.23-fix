@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +66,7 @@ func newHeldWhyFixture(t *testing.T) *heldWhyFixture {
 	f.tracker.get = plainGet
 	f.tracker.path = func() (string, error) { return f.path, nil }
 	f.tracker.jwt = func(proxyKey, clientId string) (string, bool) { return "jwt-" + clientId, true }
+	f.tracker.jitter = func(time.Duration) time.Duration { return 0 }
 	return f
 }
 
@@ -99,6 +102,7 @@ func (f *heldWhyFixture) requestCount() int {
 
 func TestHeldWhyAsksOneAtATimeAndNotAgainWithinFiveMinutes(t *testing.T) {
 	f := newHeldWhyFixture(t)
+	f.body = func(clientId string) string { return heldWhyBody(clientId, "running", "") }
 	f.hold("a", "proxy-a:1080", 1)
 	f.hold("b", "proxy-b:1080", 2)
 
@@ -269,10 +273,132 @@ func TestHeldWhyStateFileHasNoSecretsAndGoesAway(t *testing.T) {
 	if _, err := os.Stat(f.path); !os.IsNotExist(err) {
 		t.Fatalf("the state file stayed after the last hold ended: %v", err)
 	}
-	f.advance(heldWhyReask)
+	f.advance(heldWhyCeiling)
 	f.step()
 	if len(f.tracker.sources) != 0 || len(f.tracker.records) != 0 {
 		t.Fatalf("an ended slot is still remembered: %d sources, %d records", len(f.tracker.sources), len(f.tracker.records))
+	}
+}
+
+// runFor steps once a minute for d, and returns the minutes at which a
+// request was made.
+func (f *heldWhyFixture) runFor(d time.Duration) (minutes []int) {
+	for elapsed := time.Duration(0); elapsed < d; elapsed += time.Minute {
+		before := f.requestCount()
+		f.step()
+		if f.requestCount() > before {
+			minutes = append(minutes, int(elapsed/time.Minute))
+		}
+		f.advance(time.Minute)
+	}
+	return minutes
+}
+
+func heldWhyTrialBody(reason, status, cause string, nextTrial time.Time) func(string) string {
+	return func(clientId string) string {
+		return fmt.Sprintf(`{"providers":[{"client_id":%q,"reason":%q,"check_trial":{"status":%q,"cause":%q,"next_trial_time":%q}}]}`,
+			clientId, reason, status, cause, nextTrial.Format(time.RFC3339))
+	}
+}
+
+func TestHeldWhyWaitsForTheNextTrialUpToAnHour(t *testing.T) {
+	f := newHeldWhyFixture(t)
+	f.body = heldWhyTrialBody("client_limit", "failed", "network_checks", f.now.Add(6*time.Hour))
+	f.hold("a", "proxy-a:1080", 1)
+	if got, want := f.runFor(6*time.Hour), []int{0, 60, 120, 180, 240, 300}; !slices.Equal(got, want) {
+		t.Fatalf("requests at minutes %v, want %v", got, want)
+	}
+}
+
+func TestHeldWhyDoesNotAskBeforeANearTrial(t *testing.T) {
+	for _, tc := range []struct {
+		jitter time.Duration
+		next   time.Duration
+		want   []int
+	}{
+		{0, 20 * time.Minute, []int{0, 20}},
+		{3 * time.Minute, 20 * time.Minute, []int{0, 23}},
+		// jitter never passes the ceiling, and never moves before the trial
+		{3 * time.Minute, 6 * time.Hour, []int{0, 57}},
+		{3 * time.Minute, 59 * time.Minute, []int{0, 60}},
+	} {
+		f := newHeldWhyFixture(t)
+		f.tracker.jitter = func(time.Duration) time.Duration { return tc.jitter }
+		f.body = heldWhyTrialBody("client_limit", "failed", "reliability", f.now.Add(tc.next))
+		f.hold("a", "proxy-a:1080", 1)
+		got := f.runFor(time.Hour + time.Minute)
+		if len(got) < 2 || !slices.Equal(got[:2], tc.want) {
+			t.Errorf("jitter %s next %s: requests at minutes %v, want first %v", tc.jitter, tc.next, got, tc.want)
+		}
+	}
+}
+
+func TestHeldWhyBadProxyBacksOffAlone(t *testing.T) {
+	f := newHeldWhyFixture(t)
+	f.body = func(clientId string) string { return heldWhyBody(clientId, "running", "") }
+	now := f.now
+	asked := map[string][]int{}
+	f.tracker.get = func(ctx context.Context, s *connect.ClientStrategy, requestUrl, byJwt string) ([]byte, error) {
+		clientId := strings.TrimPrefix(byJwt, "jwt-")
+		asked[clientId] = append(asked[clientId], int(f.now.Sub(now)/time.Minute))
+		if clientId != "d" {
+			return nil, errors.New("proxy: connection refused")
+		}
+		return plainGet(ctx, s, requestUrl, byJwt)
+	}
+	for i, clientId := range []string{"a", "b", "c", "d"} {
+		f.hold(clientId, "proxy-"+clientId+":1080", i+1)
+	}
+	for range 4 {
+		f.step()
+		f.advance(heldWhyGap)
+	}
+	if got := len(asked["d"]); got != 1 {
+		t.Fatalf("a healthy proxy behind three bad ones was asked %d times, want 1", got)
+	}
+	f.runFor(3 * time.Hour)
+	// 5, 10, 20, 40 and then 60 minutes apart
+	if got, want := asked["a"], []int{0, 5, 15, 35, 75, 135}; !slices.Equal(got, want) {
+		t.Fatalf("a bad proxy was asked at minutes %v, want %v", got, want)
+	}
+}
+
+func TestHeldWhyAsksAServerWithoutTheFieldsOnceAnHour(t *testing.T) {
+	without := func(clientId string) string {
+		return fmt.Sprintf(`{"providers":[{"client_id":%q,"reason":"not_connected"}]}`, clientId)
+	}
+	one := newHeldWhyFixture(t)
+	one.body = without
+	one.hold("a", "proxy-a:1080", 1)
+	if got, want := one.runFor(3*time.Hour), []int{0, 60, 120}; !slices.Equal(got, want) {
+		t.Fatalf("one client: requests at minutes %v, want %v", got, want)
+	}
+
+	pool := newHeldWhyFixture(t)
+	pool.body = without
+	for i := range 20 {
+		clientId := fmt.Sprintf("c%02d", i)
+		pool.hold(clientId, "proxy-"+clientId+":1080", i+1)
+	}
+	if got, want := pool.runFor(3*time.Hour), []int{0, 1, 2, 62, 122}; !slices.Equal(got, want) {
+		t.Fatalf("a pool: requests at minutes %v, want %v", got, want)
+	}
+}
+
+func TestHeldWhyAnswerOutlivesOneFailedRefresh(t *testing.T) {
+	f := newHeldWhyFixture(t)
+	f.hold("a", "proxy-a:1080", 1)
+	f.step()
+	f.tracker.get = func(context.Context, *connect.ClientStrategy, string, string) ([]byte, error) {
+		return nil, errors.New("proxy: connection refused")
+	}
+	f.runFor(heldWhyAnswerTTL)
+	if got := f.tracker.counts(); got == nil || got.NetworkChecks != 1 {
+		t.Fatalf("the answer was dropped early: %+v", got)
+	}
+	f.advance(time.Minute)
+	if got := f.tracker.counts(); got == nil || got.Unknown != 1 {
+		t.Fatalf("an old answer is still shown: %+v", got)
 	}
 }
 

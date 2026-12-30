@@ -5,14 +5,18 @@ package main
 // it is not connected. The answer says whether its last network check trial
 // failed, on what, and when the next one may start.
 //
-// Only held clients are asked about, one request at a time, and each at most
-// once in 5 minutes. A server that sends no check_trial adds no output at all.
+// Only held clients are asked about, one request at a time. Each answer sets
+// when that client is asked again: at least 5 minutes later, not before a next
+// trial that is under an hour away, and at most an hour later. A connection
+// error backs off that client alone. A server that sends no check_trial adds no
+// output at all and is asked once an hour.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,14 +33,25 @@ import (
 const (
 	heldWhyFileName = "held_why.json"
 
-	heldWhyGap            = 2 * time.Second
-	heldWhyReask          = 5 * time.Minute
-	heldWhyAnswerTTL      = 6 * time.Hour
-	heldWhyRequestTimeout = 10 * time.Second
-	heldWhyThrottleWait   = 15 * time.Minute
-	heldWhyBackoffMin     = time.Minute
-	heldWhyBackoffMax     = 30 * time.Minute
-	heldWhyErrorsInARow   = 3
+	heldWhyGap = 2 * time.Second
+	// the shortest wait between two requests about one client
+	heldWhyReask = 5 * time.Minute
+	// about one turn of the hold: the wait when the answer may change at the
+	// client's next connection
+	heldWhyCycle = 15 * time.Minute
+	// the longest wait between two requests about one held client
+	heldWhyCeiling = time.Hour
+	// spreads the requests of clients and providers that started together
+	heldWhyJitter = 5 * time.Minute
+	// an answer lives through one missed refresh
+	heldWhyAnswerTTL = 2 * heldWhyCeiling
+	// this many answers without check_trial mean the server does not send it
+	heldWhyUnsupportedAnswers = 3
+	heldWhyRequestTimeout     = 10 * time.Second
+	heldWhyThrottleWait       = 15 * time.Minute
+	heldWhyBackoffMin         = time.Minute
+	heldWhyBackoffMax         = 30 * time.Minute
+	heldWhyErrorsInARow       = 3
 	// the file is written at most this often, and at least every
 	// heldWhyWriteEvery while clients are held, so a reader can tell a live
 	// file from a left over one
@@ -88,7 +103,11 @@ type heldWhySource struct {
 }
 
 type heldWhyRecord struct {
-	askedAt    time.Time
+	askedAt time.Time
+	// not asked again before this
+	askAfter time.Time
+	// the wait after the latest connection error, 0 after an answer
+	errorWait  time.Duration
 	answeredAt time.Time
 	cause      string
 	status     string
@@ -96,16 +115,19 @@ type heldWhyRecord struct {
 }
 
 type heldWhyTracker struct {
-	now  func() time.Time
-	path func() (string, error)
-	get  func(ctx context.Context, strategy *connect.ClientStrategy, requestUrl, byJwt string) ([]byte, error)
-	jwt  func(proxyKey, clientId string) (string, bool)
+	now func() time.Time
+	// a random wait in [0, max)
+	jitter func(max time.Duration) time.Duration
+	path   func() (string, error)
+	get    func(ctx context.Context, strategy *connect.ClientStrategy, requestUrl, byJwt string) ([]byte, error)
+	jwt    func(proxyKey, clientId string) (string, bool)
 
 	mu      sync.Mutex
 	sources map[*heldWhySource]struct{}
 	records map[string]*heldWhyRecord
 	// supported turns true with the first check_trial the server sends
 	supported   bool
+	unsupported int
 	lastRequest time.Time
 	notBefore   time.Time
 	errorsInRow int
@@ -117,8 +139,9 @@ type heldWhyTracker struct {
 
 func newHeldWhyTracker() *heldWhyTracker {
 	return &heldWhyTracker{
-		now: time.Now,
-		get: connect.HttpGetWithStrategyRaw,
+		now:    time.Now,
+		jitter: mathrand.N[time.Duration],
+		get:    connect.HttpGetWithStrategyRaw,
 		path: func() (string, error) {
 			dir, err := oomCapDir()
 			if err != nil {
@@ -150,7 +173,7 @@ func (t *heldWhyTracker) watch(ctx context.Context, clientId, proxyKey string, p
 
 // forgetEnded drops the ended slots, and the records of clients that no slot
 // runs any more once asking about them again is allowed. It keeps the memory
-// bounded by the running slots.
+// bounded by the slots that ran in the last hour.
 func (t *heldWhyTracker) forgetEnded() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -164,7 +187,7 @@ func (t *heldWhyTracker) forgetEnded() {
 		live[source.clientId] = true
 	}
 	for clientId, record := range t.records {
-		if !live[clientId] && now.Sub(record.askedAt) >= heldWhyReask {
+		if !live[clientId] && !now.Before(record.askAfter) {
 			delete(t.records, clientId)
 		}
 	}
@@ -288,10 +311,10 @@ func (t *heldWhyTracker) next() *heldWhySource {
 	for clientId, source := range t.heldLocked() {
 		var asked time.Time
 		if record := t.records[clientId]; record != nil {
+			if now.Before(record.askAfter) {
+				continue
+			}
 			asked = record.askedAt
-		}
-		if !asked.IsZero() && now.Sub(asked) < heldWhyReask {
-			continue
 		}
 		if pick == nil || asked.Before(pickAsked) || (asked.Equal(pickAsked) && clientId < pick.clientId) {
 			pick, pickAsked = source, asked
@@ -306,6 +329,8 @@ func (t *heldWhyTracker) next() *heldWhySource {
 		t.records[pick.clientId] = record
 	}
 	record.askedAt = now
+	// what holds when nothing is learned; ask replaces it
+	record.askAfter = now.Add(heldWhyReask)
 	t.lastRequest = now
 	return pick
 }
@@ -344,22 +369,27 @@ func (t *heldWhyTracker) ask(ctx context.Context, apiUrl string, source *heldWhy
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
-	if err != nil {
-		t.failedLocked(now, err)
+	record := t.records[source.clientId]
+	if record == nil {
 		return
 	}
-	t.errorsInRow, t.backoff = 0, 0
-	record := t.records[source.clientId]
-	if record == nil || len(response.Providers) != 1 || !strings.EqualFold(response.Providers[0].ClientId, source.clientId) {
+	if err != nil {
+		t.failedLocked(now, record, err)
+		return
+	}
+	t.errorsInRow, t.backoff, record.errorWait = 0, 0, 0
+	if len(response.Providers) != 1 || !strings.EqualFold(response.Providers[0].ClientId, source.clientId) {
+		record.askAfter = now.Add(t.spread(heldWhyCycle))
 		return
 	}
 	record.answeredAt = now
 	record.cause, record.status, record.nextTrial = "", "", time.Time{}
 	trial := response.Providers[0].CheckTrial
 	if trial == nil {
+		t.withoutTrialLocked(now, record)
 		return
 	}
-	t.supported = true
+	t.supported, t.unsupported = true, 0
 	// only known words are kept: the text reaches the terminal
 	switch trial.Status {
 	case "running", "passed":
@@ -373,9 +403,51 @@ func (t *heldWhyTracker) ask(ctx context.Context, apiUrl string, source *heldWhy
 			record.nextTrial = *trial.NextTrialTime
 		}
 	}
+	record.askAfter = now.Add(t.nextWait(record, now))
 }
 
-func (t *heldWhyTracker) failedLocked(now time.Time, err error) {
+// nextWait is how long an answer with a trial stays the answer.
+func (t *heldWhyTracker) nextWait(record *heldWhyRecord, now time.Time) time.Duration {
+	switch {
+	case record.status == "running":
+		return t.spread(heldWhyReask)
+	case record.nextTrial.After(now):
+		// only a failed trial has one, and the answer cannot change before it
+		return t.spread(record.nextTrial.Sub(now))
+	default:
+		return t.spread(heldWhyCycle)
+	}
+}
+
+// spread adds jitter to a wait and holds it to the ceiling. A shorter wait is
+// never cut. A wait at or past the ceiling ends up to the jitter before it, so
+// those spread too.
+func (t *heldWhyTracker) spread(wait time.Duration) time.Duration {
+	jitter := t.jitter(heldWhyJitter)
+	if wait >= heldWhyCeiling {
+		return heldWhyCeiling - jitter
+	}
+	return min(wait+jitter, heldWhyCeiling)
+}
+
+// withoutTrialLocked handles an answer that has no check_trial. Until one has
+// been seen, the server may be an older one, which is asked once an hour.
+func (t *heldWhyTracker) withoutTrialLocked(now time.Time, record *heldWhyRecord) {
+	if t.supported {
+		record.askAfter = now.Add(t.spread(heldWhyCycle))
+		return
+	}
+	record.askAfter = now.Add(heldWhyCeiling)
+	t.unsupported++
+	if t.unsupported >= heldWhyUnsupportedAnswers {
+		t.notBefore = now.Add(heldWhyCeiling)
+	}
+}
+
+// failedLocked waits after a request that failed. A 429 and a server error are
+// about the platform and pause every request. Anything else is likely the
+// client's own proxy or token, so only that client waits.
+func (t *heldWhyTracker) failedLocked(now time.Time, record *heldWhyRecord, err error) {
 	var statusErr *connect.HttpStatusError
 	if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusTooManyRequests ||
 		(statusErr.StatusCode == http.StatusServiceUnavailable && statusErr.RetryAfter > 0)) {
@@ -384,6 +456,11 @@ func (t *heldWhyTracker) failedLocked(now time.Time, err error) {
 			wait = heldWhyThrottleWait
 		}
 		t.notBefore = now.Add(wait)
+		return
+	}
+	if statusErr == nil || statusErr.StatusCode < http.StatusInternalServerError {
+		record.errorWait = min(max(2*record.errorWait, heldWhyReask), heldWhyCeiling)
+		record.askAfter = now.Add(t.spread(record.errorWait))
 		return
 	}
 	t.errorsInRow++
