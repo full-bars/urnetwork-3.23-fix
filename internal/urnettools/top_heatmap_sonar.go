@@ -130,8 +130,20 @@ func (m *topModel) drawSonar(b *tui.Buffer, scan *SnapshotProxyScan) {
 			}
 		}
 	}
+	points := make([]proxyHeatmapPoint, len(cells))
 	for i, c := range cells {
 		x, y := sonarPosition(cx, cy, rx, ry, i, len(cells), c)
+		points[i] = proxyHeatmapPoint{x: x, y: y}
+	}
+	var shown map[proxyHeatmapPoint]uint8
+	if scan == nil {
+		shown = m.proxySharedDotStates(cells, points)
+	}
+	for i, c := range cells {
+		x, y := points[i].x, points[i].y
+		if shown != nil && c.state != shown[points[i]] {
+			continue
+		}
 		glyph := '·'
 		st := m.proxyCellStyleFor(c, c.bucket)
 		if scan != nil {

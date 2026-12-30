@@ -35,6 +35,15 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## `urnet-tools top` fixes and WebRTC traffic counts (2026-12-29)
+
+- A shared heat map tile shows live proxies first. `dropped` wins when it is at least as common as `up`, and `dead` shows only when every member is dead (`proxyTileTally` in `top_heatmap_tile.go`). Keep this rule in a sync.
+- A proxy held by the client limit has its own cell state, `ProxyCellHeld`, and is counted once (`proxy_cells.go`).
+- WebRTC is the fifth extender carrier in the counters, the metrics and the saved lifetime tally. A peer with no readable address is counted as family `unknown` (`extender/extender_carrier_count.go`).
+- Cut lines in the Extender box show in full on hover, the box scrolls, and the Bytes page shows the full extender status (`top_extender_view.go`).
+
+---
+
 ## WebRTC carrier, private extenders, carrier switches, encryption table and DNS defaults (2026-12-29)
 
 - The extender can be reached over a webrtc carrier with no public inbound address. It is on by default on the direct slot only. `URNETWORK_EXTENDER_WEBRTC=off` turns it off. One extender answers at most 64 sessions, 8 per source (`net_extender_webrtc*.go`).

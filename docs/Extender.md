@@ -165,7 +165,7 @@ It is on by default. The provider serves it and offers it to the platform only w
 
 With the carrier on, a host whose TCP 443 is held by another program is still offered, over webrtc, and the UDP ports are then bound as well. Set `URNETWORK_EXTENDER_WEBRTC=off` to turn the carrier off, both serving and dialing. There is no `urnet-tools set` key for it yet.
 
-A strict NAT or a firewall that blocks UDP can stop the hole punching. The `ports` line in status shows `webrtc` while it is offered. The per-carrier traffic table does not count webrtc.
+A strict NAT or a firewall that blocks UDP can stop the hole punching. The `ports` line in status shows `webrtc` while it is offered. The traffic of this carrier is counted like the others, under `webrtc`. The address family reads `unknown` when the address of the peer does not tell it, for example when it is not an IP address. `/metrics` then uses `family="unknown"`.
 
 ## Choosing carriers
 

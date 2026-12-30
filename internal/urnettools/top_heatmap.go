@@ -52,8 +52,9 @@ func proxyCellStateName(state uint8) string {
 	return "unknown"
 }
 
-// proxyCellSeverity ranks states for the worst-state rule: dead is worst,
-// parked is best (it is resting on purpose, not broken).
+// proxyCellSeverity orders the proxies listed for one tile or one group: dead
+// comes first, parked last (it is resting on purpose, not broken). The color of
+// a shared tile comes from proxyTileTally.
 func proxyCellSeverity(state uint8) int {
 	switch state {
 	case connect.ProxyCellDead:
@@ -297,7 +298,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	layout := newProxyGridLayout(len(cells), w, gridH)
 	capacity := layout.cols * layout.rows
 	// Grouping: when there are more proxies than dot-positions, several
-	// proxies share one dot-position and the cell shows the worst state.
+	// proxies share one dot-position. proxyTileTally picks the state it shows.
 	group := (len(cells) + capacity - 1) / capacity
 	if group < 1 {
 		group = 1
@@ -398,6 +399,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			worstPhaseIdx := 0
 			worstFlash := false
 			upperState, lowerState := uint8(connect.ProxyCellParked), uint8(connect.ProxyCellParked)
+			var worstTally, upperTally, lowerTally proxyTileTally
 			var upperBucket, lowerBucket uint8
 			upperUDP, lowerUDP := proxyUDPClassUnchecked, proxyUDPClassUnchecked
 			upperPhaseIdx, lowerPhaseIdx := 0, 0
@@ -413,12 +415,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					if !hasUpper && !hasLower {
 						worstPhaseIdx = c.index
 					}
-					if !hasUpper || proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
-						upperState = c.state
-					}
-					if (!hasUpper && !hasLower) || proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
-						worst = c.state
-					}
+					upperTally.add(c.state)
+					worstTally.add(c.state)
 					hasUpper = true
 					if c.state == connect.ProxyCellUp {
 						u := m.proxyUDPClassFor(c.index)
@@ -447,12 +445,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					if !hasUpper && !hasLower {
 						worstPhaseIdx = c.index
 					}
-					if !hasLower || proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
-						lowerState = c.state
-					}
-					if (!hasUpper && !hasLower) || proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
-						worst = c.state
-					}
+					lowerTally.add(c.state)
+					worstTally.add(c.state)
 					hasLower = true
 					if c.state == connect.ProxyCellUp {
 						u := m.proxyUDPClassFor(c.index)
@@ -476,6 +470,13 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			}
 			if !hasUpper && !hasLower {
 				continue
+			}
+			worst = worstTally.state()
+			if hasUpper {
+				upperState = upperTally.state()
+			}
+			if hasLower {
+				lowerState = lowerTally.state()
 			}
 			slot := gridSlot{
 				x:             x,
@@ -1403,7 +1404,8 @@ func (m *topModel) proxyCellAt(x, y int) []int {
 		}
 	}
 	// On the IPv6 layer, show highest IPv6 class first (matching the cell color).
-	// On the health layer, show most severe states first in grouped cells.
+	// On the health layer, list the most severe states first, so the popup names
+	// the problems that a live tile color does not show.
 	if m.proxyHeatmapIPv6 && len(positions) > 1 {
 		sort.SliceStable(positions, func(i, j int) bool {
 			left, right := m.proxyCells[positions[i]], m.proxyCells[positions[j]]

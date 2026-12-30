@@ -43,7 +43,8 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 			start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 			total := 0
 			s.cells[g].udp = proxyUDPClassUnchecked
-			hasMember, hasUp, hasV6 := false, false, false
+			hasUp, hasV6 := false, false
+			var tally proxyTileTally
 			for _, c := range cells[start:end] {
 				total += int(c.bucket)
 				if gb := m.proxyGlowBucket(c, now); gb > s.cells[g].maxBucket {
@@ -59,10 +60,9 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 				if !hasV6 || v6 > s.cells[g].ipv6 {
 					s.cells[g].ipv6, hasV6 = v6, true
 				}
-				if !hasMember || proxyCellSeverity(c.state) > proxyCellSeverity(s.cells[g].state) {
-					s.cells[g].state, hasMember = c.state, true
-				}
+				tally.add(c.state)
 			}
+			s.cells[g].state = tally.state()
 			s.cells[g].bucket = uint8(total / (end - start))
 		}
 		m.proxyTimeline = append(m.proxyTimeline, s)

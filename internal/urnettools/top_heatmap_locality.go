@@ -49,9 +49,17 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 		}
 	}
 	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
-	for i, c := range cells {
+	points := make([]proxyHeatmapPoint, len(cells))
+	for i := range cells {
 		x, y := heatmapHilbert(side, i)
-		x, y = x*w/side, y*h/side
+		points[i] = proxyHeatmapPoint{x: x * w / side, y: y * h / side}
+	}
+	shown := m.proxySharedDotStates(cells, points)
+	for i, c := range cells {
+		x, y := points[i].x, points[i].y
+		if shown != nil && c.state != shown[points[i]] {
+			continue
+		}
 		bucket := m.proxyGlowBucket(c, now)
 		glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(bucket)/2)]
 		if m.theme.ASCII || m.theme.Name == "mono" || m.theme.Name == "colorblind" {

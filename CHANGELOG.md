@@ -83,6 +83,13 @@
 
 ### Fixed
 
+- **A large proxy pool no longer looks all dead.** A tile that holds many proxies shows live ones first. It shows `dead` only when all of its proxies are dead. The legend has the exact count of each state.
+- **Held proxies are counted once.** The heat map no longer counts a proxy held by the platform as parked too.
+- **The sessions row reads `sessions pqe 200 cl 12 tls 3`.**
+- **Cut lines in the Extender box can be read.** Hover a cut line to see all of it. Use the mouse wheel to scroll rows that do not fit.
+- **The Bytes page (key 9) shows the full Extender status** under its tables.
+- **WebRTC extender traffic is counted** in status, top, metrics and the saved lifetime total. The family reads `unknown` when the peer address does not tell it.
+- **The Extender box says `conns`.** The number is open connections, so one client can count more than once.
 - **The status block says connected and not connected.** `urnet-tools status` shows how many proxies are connected, how many are not connected and why, and how many worked before the restart and are not back yet. `top` uses the same meaning. The direct connection is named beside the count and is not a proxy.
 - **Log lines no longer count the direct connection as a proxy.** `[health]` names live proxies and direct on their own lines. It reports connection and disconnection events instead of recovered and lost counts. `[traffic] total` drops `active_proxies`. A direct connection that is down now says why.
 - **Log byte units read `KiB`, `MiB` and `GiB`.** The numbers were already binary. `[health][govern]` shows `echoed` with a real unit.

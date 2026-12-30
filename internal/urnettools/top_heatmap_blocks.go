@@ -68,7 +68,7 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 				partEnd = partStart + 1
 			}
 			partStart, partEnd = start+partStart, start+partEnd
-			state := cells[partStart].state
+			var tally proxyTileTally
 			bucket := m.proxyGlowBucket(cells[partStart], now)
 			udp := m.proxyUDPClassFor(cells[partStart].index)
 			ipv6 := m.proxyIPv6ClassFor(cells[partStart])
@@ -76,9 +76,7 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 			flashing := false
 			indices := make([]int, 0, partEnd-partStart)
 			for _, c := range cells[partStart:partEnd] {
-				if proxyCellSeverity(c.state) > proxyCellSeverity(state) {
-					state = c.state
-				}
+				tally.add(c.state)
 				bucket = max(bucket, m.proxyGlowBucket(c, now))
 				if c.state == connect.ProxyCellUp {
 					if m.proxyUDPClassFor(c.index) > udp {
@@ -93,6 +91,7 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 				}
 				indices = append(indices, c.index)
 			}
+			state := tally.state()
 			glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(bucket)/2)]
 			if m.theme.ASCII {
 				if m.proxyHeatmapIPv6 {

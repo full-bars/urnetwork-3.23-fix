@@ -37,14 +37,10 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	for g := range sums {
 		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 		sums[g].phaseIndex = cells[start].index
-		dead, total := 0, 0
-		nonDeadState := uint8(connect.ProxyCellUp)
+		total := 0
+		var tally proxyTileTally
 		for _, c := range cells[start:end] {
-			if c.state == connect.ProxyCellDead {
-				dead++
-			} else if c.state != connect.ProxyCellParked && proxyCellSeverity(c.state) > proxyCellSeverity(nonDeadState) {
-				nonDeadState = c.state
-			}
+			tally.add(c.state)
 			if c.state == connect.ProxyCellUp {
 				u := m.proxyUDPClassFor(c.index)
 				if !sums[g].hasUp || u > sums[g].udp {
@@ -63,16 +59,11 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 			if gb > sums[g].maxBucket {
 				sums[g].maxBucket = gb
 			}
-			if proxyCellSeverity(c.state) > proxyCellSeverity(sums[g].state) {
-				sums[g].state = c.state
-			}
 		}
 		sums[g].bucket = uint8(total / (end - start))
-		if dead*2 <= end-start && sums[g].state == connect.ProxyCellDead {
-			sums[g].state = nonDeadState
-			if !sums[g].hasUp {
-				sums[g].udp = proxyUDPClassUnchecked
-			}
+		sums[g].state = tally.state()
+		if !sums[g].hasUp {
+			sums[g].udp = proxyUDPClassUnchecked
 		}
 		if sums[g].state == connect.ProxyCellUp {
 			visibleUp++
