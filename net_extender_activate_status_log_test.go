@@ -122,7 +122,7 @@ func TestExtenderActivatorPeriodicLineCarriesDetails(t *testing.T) {
 	if len(periodicLines) != 1 {
 		t.Fatalf("periodicLines = %v, expected 1 line", periodicLines)
 	}
-	expectedFirst := "IPv4 not activated: 1 tries, 0 worked, 1 failed; next try in 10m at " + expectedNextTime + "; last failure 0s ago: the platform did not answer in time\n"
+	expectedFirst := "IPv4 not activated: 1 tries, 0 worked, 1 failed; next try in 10m at " + expectedNextTime + "; last failure <1s ago: the platform did not answer in time\n"
 	if !strings.Contains(periodicLines[0], expectedFirst) {
 		t.Fatalf("periodic line 1 = %q, expected %q", periodicLines[0], expectedFirst)
 	}
