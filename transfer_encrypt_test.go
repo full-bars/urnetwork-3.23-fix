@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-playground/assert/v2"
@@ -470,48 +471,35 @@ func TestDeliverClientHelloResetsCompletedServerHandshake(t *testing.T) {
 // ref reaching zero (under the manager lock), so a concurrent re-acquire can't
 // adopt a session that is being torn down.
 func TestReleasedSessionRemovedFromManager(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	settings := DefaultClientSettings()
-	settings.EncryptionSettings.Mode = EncryptionModeOpportunistic
-	settings.EncryptionSettings.TlsTimeout = 2 * time.Second
-	// Short idle timeout so the reap is observable quickly. The session is kept
-	// registered for this long after its last reference drops, then the Run
-	// loop's CancelIfIdle removes it.
-	settings.EncryptionSettings.IdleTimeout = 200 * time.Millisecond
-	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
-	defer client.Cancel()
-	keyManager, err := NewClientKeyManager(ctx, client)
-	assert.Equal(t, nil, err)
-	manager := NewEncryptionSessionManager(ctx, client, keyManager, settings.EncryptionSettings)
+	synctest.Test(t, func(t *testing.T) {
+		_, manager := newEncryptionSessionCapacityClient(t, 1)
 
-	peerId := NewId()
-	sess := manager.Acquire(peerId, sequenceTlsRoleServer, false)
-	if sess == nil {
-		t.Fatal("expected Acquire to return a session")
-	}
-	if manager.Lookup(peerId, sequenceTlsRoleServer, false) != sess {
-		t.Fatal("expected the session to be registered in the manager")
-	}
-
-	sess.Release() // refs -> 0; kept registered until idle for IdleTimeout
-
-	// Removal is not synchronous with Release: the session is kept registered
-	// so a transport reform / next burst reuses the live cipher instead of
-	// churning a fresh handshake. The idle time here (~0) is below IdleTimeout.
-	if manager.Lookup(peerId, sequenceTlsRoleServer, false) != sess {
-		t.Fatal("expected the session to remain registered immediately after Release (idle keep-alive)")
-	}
-
-	// After IdleTimeout the Run loop's CancelIfIdle reaps it.
-	deadline := time.After(2 * time.Second)
-	for manager.Lookup(peerId, sequenceTlsRoleServer, false) != nil {
-		select {
-		case <-deadline:
-			t.Fatal("expected the session to be removed from the manager after the idle timeout")
-		case <-time.After(5 * time.Millisecond):
+		peerId := NewId()
+		sess := manager.Acquire(peerId, sequenceTlsRoleServer, false)
+		if sess == nil {
+			t.Fatal("expected Acquire to return a session")
 		}
-	}
+		if manager.Lookup(peerId, sequenceTlsRoleServer, false) != sess {
+			t.Fatal("expected the session to be registered in the manager")
+		}
+
+		sess.Release() // refs -> 0; kept registered until idle for IdleTimeout
+		synctest.Wait()
+
+		// Removal is not synchronous with Release: the session is kept registered
+		// so a transport reform / next burst reuses the live cipher instead of
+		// churning a fresh handshake. The idle time here (0) is below IdleTimeout.
+		if manager.Lookup(peerId, sequenceTlsRoleServer, false) != sess {
+			t.Fatal("expected the session to remain registered immediately after Release (idle keep-alive)")
+		}
+
+		// After IdleTimeout the Run loop's CancelIfIdle reaps it.
+		time.Sleep(manager.settings.IdleTimeout)
+		synctest.Wait()
+		if manager.Lookup(peerId, sequenceTlsRoleServer, false) != nil {
+			t.Fatal("expected the session to be removed from the manager after the idle timeout")
+		}
+	})
 }
 
 // injectEstablishedTestEpoch installs an epoch and marks it the established

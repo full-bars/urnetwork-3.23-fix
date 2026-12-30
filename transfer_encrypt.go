@@ -2469,41 +2469,46 @@ func (self *peerEncryptionSession) Release() {
 		self.manager.stateLock.Lock()
 		defer self.manager.stateLock.Unlock()
 
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.refs--
-		self.lastActivityTime = time.Now()
-		if 0 < self.refs {
-			return false
+		removed := false
+		reapNow := func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.refs--
+			self.lastActivityTime = time.Now()
+			if 0 < self.refs {
+				return false
+			}
+			// Keep the session alive while a handshake is in flight: tearing it down
+			// cancels the epoch ctx and aborts the handshake. Leaving it registered
+			// is the important part — the next send reuses it instead of creating a
+			// fresh session, which the peer would see as a brand new ClientHello and
+			// reset to, churning the handshake forever.
+			if self.handshakeInFlightLocked() {
+				return false
+			}
+			// Established/idle with no refs. IdleTimeout semantics:
+			//   < 0  keep the session in memory forever (never idle-reap),
+			//   > 0  keep it registered; the Run loop's CancelIfIdle reaps it once
+			//        it has been idle (unreferenced) for IdleTimeout,
+			//   == 0 reap immediately here at refs==0.
+			// Keeping it registered (the non-zero cases) lets the next burst reuse the
+			// live cipher instead of churning a fresh handshake, and avoids the two
+			// peers reaping independently and desyncing.
+			idleTimeout := time.Duration(0)
+			if self.settings != nil {
+				idleTimeout = self.settings.IdleTimeout
+			}
+			if idleTimeout != 0 {
+				return false
+			}
+			key := sessionKey{peerId: self.peerId, companion: self.companion, role: self.role}
+			removed = self.manager.removeSessionWithLock(key, self)
+			return true
+		}()
+		if removed {
+			self.manager.endVisitWithLock(self)
 		}
-		// Keep the session alive while a handshake is in flight: tearing it down
-		// cancels the epoch ctx and aborts the handshake. Leaving it registered
-		// is the important part — the next send reuses it instead of creating a
-		// fresh session, which the peer would see as a brand new ClientHello and
-		// reset to, churning the handshake forever.
-		if self.handshakeInFlightLocked() {
-			return false
-		}
-		// Established/idle with no refs. IdleTimeout semantics:
-		//   < 0  keep the session in memory forever (never idle-reap),
-		//   > 0  keep it registered; the Run loop's CancelIfIdle reaps it once
-		//        it has been idle (unreferenced) for IdleTimeout,
-		//   == 0 reap immediately here at refs==0.
-		// Keeping it registered (the non-zero cases) lets the next burst reuse the
-		// live cipher instead of churning a fresh handshake, and avoids the two
-		// peers reaping independently and desyncing.
-		idleTimeout := time.Duration(0)
-		if self.settings != nil {
-			idleTimeout = self.settings.IdleTimeout
-		}
-		if idleTimeout != 0 {
-			return false
-		}
-		key := sessionKey{peerId: self.peerId, companion: self.companion, role: self.role}
-		if self.manager.sessions[key] == self {
-			delete(self.manager.sessions, key)
-		}
-		return true
+		return reapNow
 	}()
 	if free {
 		self.close()
@@ -2563,23 +2568,28 @@ func (self *peerEncryptionSession) CancelIfIdle() bool {
 		self.manager.stateLock.Lock()
 		defer self.manager.stateLock.Unlock()
 
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
+		removed := false
+		reapNow := func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
 
-		if 0 < self.refs {
-			return false
+			if 0 < self.refs {
+				return false
+			}
+			if self.handshakeInFlightLocked() {
+				return false
+			}
+			if 0 < idleTimeout && time.Now().Sub(self.lastActivityTime) < idleTimeout {
+				return false
+			}
+			key := sessionKey{peerId: self.peerId, companion: self.companion, role: self.role}
+			removed = self.manager.removeSessionWithLock(key, self)
+			return true
+		}()
+		if removed {
+			self.manager.endVisitWithLock(self)
 		}
-		if self.handshakeInFlightLocked() {
-			return false
-		}
-		if 0 < idleTimeout && time.Now().Sub(self.lastActivityTime) < idleTimeout {
-			return false
-		}
-		key := sessionKey{peerId: self.peerId, companion: self.companion, role: self.role}
-		if self.manager.sessions[key] == self {
-			delete(self.manager.sessions, key)
-		}
-		return true
+		return reapNow
 	}()
 	if free {
 		self.close()
@@ -2741,6 +2751,9 @@ type EncryptionSessionManager struct {
 	stateLock        sync.Mutex
 	sessions         map[sessionKey]*peerEncryptionSession
 	liveSessionCount int
+	// beforeWorkerDoneForTest runs on a session's supervisor after Run returns
+	// and before its cleanup.
+	beforeWorkerDoneForTest func(string)
 	// pqeTracker records e2e session open/close by key-exchange family for the
 	// provider's periodic [pqe] log line (windows + lifetime). Not nil once the
 	// manager is constructed.
@@ -2777,6 +2790,9 @@ func (self *EncryptionSessionManager) startVisitWithLock(peerId Id) {
 // endVisitWithLock removes a session from the peer's visit. When the last one
 // goes, a peer that was served and never verified is counted as TLS only.
 func (self *EncryptionSessionManager) endVisitWithLock(session *peerEncryptionSession) {
+	if session.visitEnded {
+		return
+	}
 	session.visitEnded = true
 	visit := self.visits[session.peerId]
 	if visit == nil {
@@ -3350,6 +3366,24 @@ func (self *EncryptionSettings) sessionLimit() int {
 	return defaultPeerSlotLimit()
 }
 
+// removeSessionWithLock drops `session` from the sessions map when it is still
+// the session registered for `key` and decrements liveSessionCount in the same
+// step. Caller holds stateLock, and the session lock must not be held: the
+// caller ends the session's visit with endVisitWithLock right after, which
+// takes the session lock. Keeping the map entry, the visit and the count in
+// step means an acquire that runs right after a session leaves the map already
+// sees its slot free; decrementing the count later, from the session
+// supervisor's goroutine, left a window where a new peer was refused at the
+// limit while the map held a free slot.
+func (self *EncryptionSessionManager) removeSessionWithLock(key sessionKey, session *peerEncryptionSession) bool {
+	if self.sessions[key] != session {
+		return false
+	}
+	delete(self.sessions, key)
+	self.liveSessionCount -= 1
+	return true
+}
+
 // getOrCreateWithLock returns the (peerId, companion, role) session, creating
 // and supervising it if absent. Caller holds stateLock.
 func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequenceTlsRole, companion bool) *peerEncryptionSession {
@@ -3370,19 +3404,18 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 			func() {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
-				// a session retired for capacity left the count then
-				if !s.capacityRetired {
-					self.liveSessionCount--
-				}
-				if self.sessions[key] == s {
-					delete(self.sessions, key)
-				}
+				// a session already taken out of the map (capacity retirement, an
+				// immediate reap on Release, or CancelIfIdle) left the count then
+				self.removeSessionWithLock(key, s)
 				self.endVisitWithLock(s)
 			}()
 			// a removed session may shrink the established + verified peer set
 			self.peerIdentityChanged()
 		}()
 		s.Run()
+		if self.beforeWorkerDoneForTest != nil {
+			self.beforeWorkerDoneForTest("encryption session")
+		}
 	}()
 	return s
 }
@@ -3438,8 +3471,9 @@ func (self *EncryptionSessionManager) retireIdleSessionWithLock() bool {
 	}
 	retireSession.capacityRetired = true
 	retireSession.stateLock.Unlock()
-	delete(self.sessions, retireKey)
-	self.liveSessionCount -= 1
+	if self.removeSessionWithLock(retireKey, retireSession) {
+		self.endVisitWithLock(retireSession)
+	}
 	retireSession.closeFor(tlsSessionRetired)
 	if self.client.log.V(1).Enabled() {
 		self.client.log.Infof("[tls]%s retired idle session for peer %s as %s c=%t for capacity\n",
