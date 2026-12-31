@@ -3259,9 +3259,12 @@ openrc_install_revive ()
         return 0
     }
     openrc_revive_script > "$openrc_revive_tmp"
-    if ! ${SUDO:-} cp "$openrc_revive_tmp" "$openrc_revive_dir/urnetwork-revive" \
-        || ! ${SUDO:-} chmod 755 "$openrc_revive_dir/urnetwork-revive"; then
+    openrc_revive_stage="$openrc_revive_dir/.urnetwork-revive.tmp.$$"
+    if ! ${SUDO:-} cp "$openrc_revive_tmp" "$openrc_revive_stage" \
+        || ! ${SUDO:-} chmod 755 "$openrc_revive_stage" \
+        || ! ${SUDO:-} mv -f "$openrc_revive_stage" "$openrc_revive_dir/urnetwork-revive"; then
         rm -f "$openrc_revive_tmp"
+        ${SUDO:-} rm -f "$openrc_revive_stage" 2>/dev/null || true
         pr_warn "Could not write %s/urnetwork-revive; a service that gives up stays stopped." "$openrc_revive_dir"
         return 0
     fi

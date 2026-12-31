@@ -720,6 +720,22 @@ test_openrc_revive_install_without_cron() {
 }
 test_openrc_revive_install_without_cron
 
+test_openrc_revive_install_replaces_symlink_atomically() {
+    revive_test_env
+    mkdir -p "$RV/periodic/hourly"
+    printf '0 * * * * run-parts /etc/periodic/hourly\n' > "$RV/crontab"
+    revive_add_cron_service crond
+    printf 'untouched\n' > "$RV/canary"
+    ln -s "$RV/canary" "$RV/periodic/hourly/urnetwork-revive"
+    revive_install > /dev/null
+    assert_eq "untouched" "$(cat "$RV/canary")" "atomic install does not follow a pre-existing symlink"
+    assert_eq "0" "$([ -L "$RV/periodic/hourly/urnetwork-revive" ] && echo 1 || echo 0)" "revive script replaces the symlink with a regular file"
+    assert_eq "1" "$([ -x "$RV/periodic/hourly/urnetwork-revive" ] && echo 1 || echo 0)" "revive script is executable"
+    assert_eq "0" "$(find "$RV/periodic/hourly" -name '.urnetwork-revive.tmp.*' | wc -l | tr -d ' ')" "no staging temp file left behind"
+    rm -rf "$RV"
+}
+test_openrc_revive_install_replaces_symlink_atomically
+
 test_openrc_teardown_removes_the_revive_script() {
     revive_test_env
     mkdir -p "$RV/periodic/hourly" "$RV/cron.hourly"
