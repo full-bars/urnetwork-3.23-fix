@@ -21,6 +21,28 @@ You normally do nothing. This page covers how to see whether it is working, the 
 
 These are the bytes this extender relayed. What the network credits depends on the contracts it counts, so these figures measure relayed traffic and are not a statement of earnings. The counts start at zero when the provider starts.
 
+### Everything the extender moves
+
+The `Traffic` table leaves out the extender's own work, such as gossip and the directory feed. A second table counts all of it:
+
+```text
+  All extender traffic (client side plus the connections the extender opens):
+                            received       sent
+    relayed:                 3.0 MiB    3.0 MiB
+    extender services:      12.0 MiB    4.0 MiB
+      gossip:               11.0 MiB    4.0 MiB
+      handshakes, other:     1.0 MiB        0 B
+    total:                  15.0 MiB    7.0 MiB
+    lifetime total:          3.0 GiB    5.0 GiB
+    The lifetime total counts since 2026-09-21.
+```
+
+- `relayed` is client traffic. It counts both sides, from the client and to the platform, so it is about twice the `Traffic` table.
+- `extender services` is everything else: gossip, feed, probes, the site served to visitors, name lookups, handshakes and refused connections. These bytes belong to no contract.
+- `total` is the sum of the two. It leaves out TCP, UDP and IP headers and the encryption layer under WebRTC, so an interface counter shows more.
+
+`top` shows `relayed`, `services` and `total` in its Extender box and on the Bytes page. `/metrics` exports `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}` (see [Monitoring](Monitoring)).
+
 ## Discovery
 
 Discovery serves the platform's extender directory to clients. When the extender role is enabled, discovery defaults to serving the feed and joining gossip. A saved `off` or `feed-only` setting takes precedence.
@@ -107,7 +129,7 @@ The role keeps four small files in `~/.urnetwork/` (in Docker, `/root/.urnetwork
 | `extender_pacing.json` | When each address family may next ask the platform, and whether its listing is valid. A restart resumes the schedule instead of asking everything at once. |
 | `extender_directory.json` | The platform's signed records, so a restart can recognise that a listing is still valid. |
 | `extender_tally.json` | The request counts for 24 hours, 7 days and lifetime. |
-| `extender_bytes_tally.json` | The bytes each port relayed over the provider's lifetime, split into in and out and into IPv4 and IPv6. `urnet-tools top` shows them on the Bytes page. Stop the provider before you delete the file to start the count again. A running provider writes its totals back on the next save. |
+| `extender_bytes_tally.json` | The bytes each port relayed over the provider's lifetime, split into in and out and into IPv4 and IPv6. It also holds the lifetime bytes of each extender service. `urnet-tools top` shows them on the Bytes page. Stop the provider before you delete the file to start the count again. A running provider writes its totals back on the next save. |
 
 After a restart a family whose listing is still valid shows ACTIVE straight away. The provider then asks the platform once more at a random moment in the next 30 minutes, so a fleet that restarts together does not ask together. A family with no valid listing asks as soon as it is allowed.
 

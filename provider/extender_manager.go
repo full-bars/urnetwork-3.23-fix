@@ -72,6 +72,9 @@ type extenderManager struct {
 	// (extender_bytes_tally.go)
 	bytesTally       *extenderBytesTally
 	bytesTallyLoaded bool
+
+	// the last traffic log line (extender_service_bytes.go)
+	trafficLog extenderTrafficLogState
 }
 
 var globalExtenderManager = newExtenderManager()
@@ -129,6 +132,7 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 				m.Reconcile("periodic check")
 				m.sampleTally()
 				m.sampleCarrierRates()
+				m.logExtenderTraffic(time.Now())
 				if role := m.Role(); role != nil {
 					role.logCamouflageStatus()
 				}
@@ -569,6 +573,13 @@ func (m *extenderManager) bytesLifetime() (time.Time, map[string]extenderBytesLi
 	return m.bytesTallyRef().Lifetime()
 }
 
+// serviceBytesLifetime is the saved per-service byte totals and when they began.
+func (m *extenderManager) serviceBytesLifetime() (time.Time, map[string]extenderBytesLifetime) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.bytesTallyRef().ServicesLifetime()
+}
+
 // sampleTally folds the CURRENT role's served counters into the tally and saves
 // it at most once a minute. It reads the role under the manager lock rather than
 // taking one from the caller: a role handed in before a replacement would be
@@ -597,6 +608,7 @@ func (m *extenderManager) sampleTallyLocked(role *extenderRole) {
 		snapshot := role.snapshot()
 		tally.Observe(extenderRequestsServed(snapshot.ServedCounts))
 		bytesTally.Observe(snapshot.CarrierBytes)
+		bytesTally.ObserveServices(snapshot.ServiceBytes.byService())
 	}
 	if tally.path == "" || time.Since(m.tallyLastSave) < time.Minute {
 		return

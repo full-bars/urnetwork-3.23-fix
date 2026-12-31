@@ -463,6 +463,10 @@ type ConnectSettings struct {
 	// no-op).
 	DialNetworkHook func(network string, addr string)
 
+	// ConnWrapper, when set, wraps every connection DialContext returns, so the
+	// owner of the settings can count what it carries. Nil is a no-op.
+	ConnWrapper func(conn net.Conn) net.Conn
+
 	DisableIpv4 bool
 	DisableIpv6 bool
 }
@@ -572,6 +576,9 @@ func (self *ConnectSettings) DialContext(ctx context.Context, network string, ad
 		} else {
 			log.Infof("[net]dial %s %s err=%s\n", network, addr, errText(err))
 		}
+	}
+	if err == nil && conn != nil && self.ConnWrapper != nil {
+		conn = self.ConnWrapper(conn)
 	}
 	return conn, err
 }

@@ -37,6 +37,7 @@
 
 ### Monitoring
 
+- **Every byte the extender moves is counted.** Gossip, the directory feed, probes, the site for visitors, name lookups and handshakes were in no counter. `urnet-tools extender status` and `top` show relayed traffic, extender services and the total, and keep the lifetime figures across restarts. `/metrics` adds `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}`. The existing relay counters keep their meaning.
 - **Menu rows can be clicked in `top`.** A click on a row steps it forward, the left arrow steps it back and a click outside the menu closes it. Before, any click closed the menu.
 - **The capability scan view fills the screen.** While a scan runs, `top` draws the scan radar over the whole terminal and returns to the dashboard when the scan ends. `Esc` returns early without stopping the scan. The per proxy results refresh every 5 seconds during a scan.
 - **Encryption in status and top.** `urnet-tools status`, and the `N` popup of `top`, show post-quantum, classical and TLS only figures, now and all time. A figure the provider does not report reads `unknown`. `/metrics` adds the live `urnet_peers_tls_only` gauge.

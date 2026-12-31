@@ -69,6 +69,17 @@ type extenderDnsForwarder struct {
 
 	dohOnce  sync.Once
 	dohCache *connect.DohCache
+
+	// counts the queries and answers on the carrier, nil when the carrier is
+	// not a counted one. Set before the first query.
+	byteCounter *ExtenderByteCounter
+}
+
+// Counts the bytes of one query or answer.
+func (self *extenderDnsForwarder) countBytes(ingress int, egress int) {
+	if self.byteCounter != nil {
+		self.byteCounter.add(ingress, egress)
+	}
 }
 
 // Builds the forwarder of one udp 53 socket and starts its workers. The socket
@@ -115,6 +126,7 @@ func (self *extenderDnsForwarder) run() {
 // handleQuery is the packet translation hook. It runs on the decoder's read
 // loop, so it only admits the query and hands it on (A6).
 func (self *extenderDnsForwarder) handleQuery(queryBytes []byte, addr net.Addr) {
+	self.countBytes(len(queryBytes), 0)
 	source := connectionSourceAddress(remoteAddressString(addr))
 	if err := self.admit(source, time.Now()); err != nil {
 		self.server.reportError(ExtenderErrorStageDnsLimit, err)
@@ -339,7 +351,9 @@ func (self *extenderDnsForwarder) writeAnswer(query *extenderDnsQuery, answerByt
 	// answered and asked again quickly as "already has a query in flight". The
 	// deferred release in resolveQuery still covers the paths that return early.
 	self.release(query.source)
-	if _, err := self.packetConn.WriteTo(answerBytes, query.addr); err != nil {
+	n, err := self.packetConn.WriteTo(answerBytes, query.addr)
+	self.countBytes(0, n)
+	if err != nil {
 		self.server.reportError("dns answer", err)
 	}
 }
@@ -363,7 +377,7 @@ func (self *extenderDnsForwarder) forward(
 		if dohSettings == nil {
 			dohSettings = carriedDohSettings()
 		}
-		self.dohCache = connect.NewDohCache(dohSettings)
+		self.dohCache = connect.NewDohCache(self.server.countOutboundDoh(extenderByteDns, dohSettings))
 	})
 	if self.dohCache == nil {
 		return nil, false
