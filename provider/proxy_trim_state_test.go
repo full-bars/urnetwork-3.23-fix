@@ -407,6 +407,35 @@ func TestTriggerReloadAfterDrop(t *testing.T) {
 		t.Fatalf("a drop with nothing else held must not trigger reload: seq %d -> %d", before, after)
 	}
 
+	// Held, but itself dropped: a reload would only swap one failed proxy for
+	// another, for ever.
+	savedSlow, savedHistory := globalProxySlowRetryState, globalProxyFailureHistory
+	t.Cleanup(func() { globalProxySlowRetryState, globalProxyFailureHistory = savedSlow, savedHistory })
+	globalProxySlowRetryState = LoadProxySlowRetryState()
+	globalProxySlowRetryState.MarkDropped("held-dropped:1")
+	resetTrimHeld()
+	setTrimHeld("held-dropped:1", true)
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with only a dropped proxy held must not trigger reload: seq %d -> %d", before, after)
+	}
+
+	// Held, but still backing off: the reload would skip it.
+	globalProxyFailureHistory = &proxyFailureHistory{failures: map[string]int{}}
+	globalProxyFailureHistory.SetBackoffUntil("held-backoff:1", time.Now().Add(time.Hour))
+	if globalProxyFailureHistory.Eligible("held-backoff:1", time.Now()) {
+		t.Fatal("setup: the failed key should be backing off")
+	}
+	resetTrimHeld()
+	setTrimHeld("held-backoff:1", true)
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with only a backing-off proxy held must not trigger reload: seq %d -> %d", before, after)
+	}
+	resetTrimHeld()
+
 	// Cap cleared: held marks are not a reason to relaunch the dropped proxy.
 	setTrimHeld("held:1", true)
 	if err := writeTrimTarget(0); err != nil {

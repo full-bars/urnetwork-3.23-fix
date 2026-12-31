@@ -697,9 +697,13 @@ func triggerReloadAfterDrop(failedKey string) {
 	if err != nil || cap <= 0 {
 		return
 	}
+	// Signal only for a held proxy that a reload would really launch now. A held
+	// proxy that is itself dropped, or still backing off, would let the reload
+	// pick the failed one again, and its next drop would signal again for ever.
+	now := time.Now()
 	waiting := false
 	for key := range trimHeldSnapshot() {
-		if key != failedKey {
+		if key != failedKey && !proxySlowRetryDropped(key) && globalProxyFailureHistory.Eligible(key, now) {
 			waiting = true
 			break
 		}
