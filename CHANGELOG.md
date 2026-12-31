@@ -45,6 +45,10 @@
 - **Proxy health metrics use live health.** `urnet_proxy_health` puts a proxy that was up only in the saved state under `last_known_up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and not reached yet.
 - **A "TLS only" count.** Peers served without end to end encryption, for example apps with post-quantum turned off, were in neither the post-quantum nor the classical count. The `[lifetime]` line now shows `tls-only=`, and `/metrics` has `urnet_peers_tls_only_total` and `urnet_lifetime_peers_tls_only_total`. It counts peers, not sessions, when a peer leaves.
 
+### Camouflage splice
+
+- With the splice on, a connection that cannot be checked closes without an answer, and the cost per borrowed site is capped. The splice stays off by default.
+
 ### Connection region and recovery
 
 - **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH only, with the region's DoH servers ahead of the defaults (cn, ru). There is no plain DNS fallback, and plain servers in `dns_servers` are ignored for these names with a warning. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
