@@ -11,7 +11,7 @@ package connect
 //     implementation regardless of whether the early-return guard fires.
 //     Verified by mutation: deleting the guard's early return left those
 //     tests green. `TestNotifyRequiredSendBlockedFiresOnlyOnce` below instead
-//     observes the actual log side effect (glog is redirected to a pipe for
+//     observes the actual log side effect (the logger is replaced for
 //     the duration of the test), so a regression that turns the guard into a
 //     no-op fails this test.
 //   - No coverage existed for the entry gate observing an already-cancelled
@@ -20,42 +20,40 @@ package connect
 //     pins that this returns promptly rather than waiting a full poll cycle.
 
 import (
-	"bufio"
 	"context"
-	"os"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/urnetwork/glog"
 )
 
-// captureStderr redirects the process's stderr (where glog writes, per
-// initGlog in connect_test.go) to a pipe for the duration of fn, flushes
-// glog, and returns everything written.
-func captureStderr(t *testing.T, fn func()) string {
+// errorRecorder keeps the error lines and passes everything else to glog.
+type errorRecorder struct {
+	glogLogger
+	lock  sync.Mutex
+	lines strings.Builder
+}
+
+func (self *errorRecorder) Errorf(format string, args ...any) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	fmt.Fprintf(&self.lines, format, args...)
+}
+
+// recordErrors makes a recorder the default logger until the test ends. Call it
+// before building a client. It replaces a redirect of os.Stderr, which raced
+// with goroutines that earlier tests left logging.
+func recordErrors(t *testing.T) func() string {
 	t.Helper()
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
+	recorder := &errorRecorder{}
+	SetDefaultLogger(recorder)
+	t.Cleanup(func() { SetDefaultLogger(nil) })
+	return func() string {
+		recorder.lock.Lock()
+		defer recorder.lock.Unlock()
+		return recorder.lines.String()
 	}
-	orig := os.Stderr
-	os.Stderr = w
-
-	fn()
-
-	glog.Flush()
-	w.Close()
-	os.Stderr = orig
-
-	var sb strings.Builder
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		sb.WriteString(scanner.Text())
-		sb.WriteByte('\n')
-	}
-	return sb.String()
 }
 
 // TestNotifyRequiredSendBlockedFiresOnlyOnce verifies the log side effect,
@@ -63,14 +61,14 @@ func captureStderr(t *testing.T, fn func()) string {
 // distinct, greppable reasons must produce exactly one log line, for the
 // first reason only.
 func TestNotifyRequiredSendBlockedFiresOnlyOnce(t *testing.T) {
+	logged := recordErrors(t)
 	sess, cleanup := newTestEncryptionSession(t, sequenceTlsRoleClient)
 	defer cleanup()
 
-	out := captureStderr(t, func() {
-		sess.NotifyRequiredSendBlocked("review-marker-first")
-		sess.NotifyRequiredSendBlocked("review-marker-second")
-		sess.NotifyRequiredSendBlocked("review-marker-third")
-	})
+	sess.NotifyRequiredSendBlocked("review-marker-first")
+	sess.NotifyRequiredSendBlocked("review-marker-second")
+	sess.NotifyRequiredSendBlocked("review-marker-third")
+	out := logged()
 
 	if got := strings.Count(out, "review-marker-first"); got != 1 {
 		t.Fatalf("expected the first call's marker exactly once, got %d in: %s", got, out)
@@ -85,13 +83,13 @@ func TestNotifyRequiredSendBlockedFiresOnlyOnce(t *testing.T) {
 
 // TestNotifyRequiredReceiveDiscardedFiresOnlyOnce is the receive-side analog.
 func TestNotifyRequiredReceiveDiscardedFiresOnlyOnce(t *testing.T) {
+	logged := recordErrors(t)
 	sess, cleanup := newTestEncryptionSession(t, sequenceTlsRoleClient)
 	defer cleanup()
 
-	out := captureStderr(t, func() {
-		sess.NotifyRequiredReceiveDiscarded("review-marker-rx-first")
-		sess.NotifyRequiredReceiveDiscarded("review-marker-rx-second")
-	})
+	sess.NotifyRequiredReceiveDiscarded("review-marker-rx-first")
+	sess.NotifyRequiredReceiveDiscarded("review-marker-rx-second")
+	out := logged()
 
 	if got := strings.Count(out, "review-marker-rx-first"); got != 1 {
 		t.Fatalf("expected the first call's marker exactly once, got %d in: %s", got, out)
