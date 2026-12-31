@@ -24,14 +24,11 @@ func bootstrapPlainDnsName(settings *DohSettings, name string) bool {
 }
 
 func bootstrapPlainDnsServers(settings *DohSettings, network string) []string {
-	local := *settings
-	if strategy := IngressDnsStrategyForCountry(settings.IngressCountryCode); 0 < len(strategy.PlainDnsIpv4) || 0 < len(strategy.PlainDnsIpv6) {
-		local.DnsResolverSettings = &DnsResolverSettings{
-			RemoteDnsIpv4: strategy.PlainDnsIpv4,
-			RemoteDnsIpv6: strategy.PlainDnsIpv6,
-		}
-		return dnsResolverAddrs(&local, true, network)
+	if settings.IngressCountryCode != "" {
+		// a picked region is encrypted only
+		return nil
 	}
+	local := *settings
 	if settings.DnsResolverSettings == nil || (len(settings.DnsResolverSettings.LocalDnsIpv4) == 0 && len(settings.DnsResolverSettings.LocalDnsIpv6) == 0) {
 		local.DnsResolverSettings = DefaultDnsResolverSettings()
 	}

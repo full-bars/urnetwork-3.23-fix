@@ -120,6 +120,9 @@ func (self *peerConnectionResolveNet) lookupAddresses(
 	if self.lookupNetIP != nil {
 		return self.lookupNetIP(ctx, lookupNetwork, host)
 	}
+	if platformNameEncryptedOnly(host) {
+		return lookupPlatformNameEncrypted(ctx, lookupNetwork, host)
+	}
 	return self.resolverOrDefault().LookupNetIP(ctx, lookupNetwork, host)
 }
 

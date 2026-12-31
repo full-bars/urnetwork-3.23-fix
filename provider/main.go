@@ -4151,7 +4151,9 @@ func provide(opts docopt.Opts) {
 						// cut short by the connect deadline.
 						globalAuthRateLimiter.ReportResult(err)
 						if err != nil && isTimeoutFamilyError(err) {
-							globalConnectionRegionSuggestion.suggest()
+							globalOfflineNotice.signInFailed()
+						} else if err == nil {
+							globalOfflineNotice.signedIn()
 						}
 					}
 					if err == nil {
@@ -4877,7 +4879,7 @@ func provide(opts docopt.Opts) {
 					workers.Go(func() {
 						connect.HandleError(func() {
 							// a client limit hold is the platform's answer, so it was reached
-							globalConnectionRegionSuggestion.watch(proxyCtx, func() bool {
+							globalOfflineNotice.watch(proxyCtx, func() bool {
 								return platformTransport.IsConnected() || clientLimit != nil && clientLimit.Status().Exceeded
 							})
 						})

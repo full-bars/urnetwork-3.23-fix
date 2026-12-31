@@ -21,6 +21,7 @@ func applyDnsServers(value string) error {
 	if !servers.Empty() {
 		tlog("⚙️ [control] applied dns_servers: %d DoH url(s), %d plain DNS address(es)\n", len(servers.DohUrls), len(servers.PlainIpv4)+len(servers.PlainIpv6))
 	}
+	warnIgnoredDnsServers(servers)
 	return nil
 }
 

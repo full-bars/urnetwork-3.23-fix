@@ -177,13 +177,11 @@ func NormalizeIngressCountryCode(countryCode string) string {
 }
 
 // IngressDnsStrategy is the DoH presets asked ahead of the default DoH servers
-// and the plain resolvers of the last-resort fallback for one country.
+// for one country. It has no plain resolvers: a picked region is encrypted only.
 type IngressDnsStrategy struct {
-	CountryCode  string
-	DohUrlsIpv4  []string
-	DohUrlsIpv6  []string
-	PlainDnsIpv4 []string
-	PlainDnsIpv6 []string
+	CountryCode string
+	DohUrlsIpv4 []string
+	DohUrlsIpv6 []string
 }
 
 // IngressDnsStrategyForCountry reads the per-country tables. No country and a
@@ -192,11 +190,9 @@ func IngressDnsStrategyForCountry(countryCode string) *IngressDnsStrategy {
 	countryCode = NormalizeIngressCountryCode(countryCode)
 	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls(countryCode)
 	return &IngressDnsStrategy{
-		CountryCode:  countryCode,
-		DohUrlsIpv4:  dohUrlsIpv4,
-		DohUrlsIpv6:  dohUrlsIpv6,
-		PlainDnsIpv4: RegionalDnsServerIps(countryCode),
-		PlainDnsIpv6: RegionalDnsServerIpv6s(countryCode),
+		CountryCode: countryCode,
+		DohUrlsIpv4: dohUrlsIpv4,
+		DohUrlsIpv6: dohUrlsIpv6,
 	}
 }
 
@@ -259,7 +255,8 @@ func IngressCountryCode() string {
 }
 
 // ingressDohSettings is settings with the country's DoH presets ahead of the
-// default servers. The defaults stay. It never writes to the caller's values.
+// default servers. The defaults stay. The plain steps go, see
+// effectiveDohSettings. It never writes to the caller's values.
 func ingressDohSettings(settings *DohSettings, countryCode string) *DohSettings {
 	strategy := IngressDnsStrategyForCountry(countryCode)
 	if strategy.CountryCode == "" || settings.DnsResolverSettings == nil {
@@ -267,6 +264,8 @@ func ingressDohSettings(settings *DohSettings, countryCode string) *DohSettings 
 	}
 	copied := *settings
 	copied.IngressCountryCode = strategy.CountryCode
+	copied.BootstrapPlainDnsDomains = nil
+	copied.BootstrapPlainDnsReserve = 0
 	resolver := *settings.DnsResolverSettings
 	named := []string{}
 	lead := func(urls []string, servers []DohServer) []DohServer {
@@ -288,6 +287,7 @@ func ingressDohSettings(settings *DohSettings, countryCode string) *DohSettings 
 	resolver.RemoteDohServersIpv4 = lead(strategy.DohUrlsIpv4, resolver.RemoteDohServersIpv4)
 	resolver.RemoteDohServersIpv6 = lead(strategy.DohUrlsIpv6, resolver.RemoteDohServersIpv6)
 	copied.NamedRemoteDohUrls = slices.Concat(settings.NamedRemoteDohUrls, named)
+	copied.presetDohUrls = named
 	copied.DnsResolverSettings = &resolver
 	return &copied
 }

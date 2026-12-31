@@ -233,7 +233,7 @@ func resolveAPIProbeAddr(host string, port uint16) (net.IP, uint16) {
 	}
 	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer lookupCancel()
-	ips, err := connect.LookupPlatformIpv4(lookupCtx, host)
+	ips, err := connect.LookupPlatformNetIP(lookupCtx, "ip4", host)
 	if err != nil || len(ips) == 0 {
 		return nil, 0
 	}

@@ -226,7 +226,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	var warnings []string
 	epochKnown := false
 	if err := applyDnsSettings(stateDir); err != nil {
-		warnings = append(warnings, fmt.Sprintf("dns_backup setting could not be read, falling back to the default: %v", err))
+		warnings = append(warnings, err.Error())
 	}
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 

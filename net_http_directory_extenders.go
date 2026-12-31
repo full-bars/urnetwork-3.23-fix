@@ -2,9 +2,15 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/netip"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
+	"weak"
 
 	"golang.org/x/net/nettest"
 )
@@ -18,39 +24,210 @@ import (
 // still ends at the platform: an extender relays the inner stream and cannot
 // read or change it.
 
-const (
-	// The direct dialers must fail early enough inside the request budget for
-	// an extender dialer to be tried. A black-holed connect otherwise takes the
-	// whole request.
-	extenderFallbackConnectTimeout = 10 * time.Second
-	extenderFallbackRequestTimeout = 40 * time.Second
-)
+// The request budget while the fallback is on. Half of it is the direct share.
+const extenderFallbackRequestTimeout = 40 * time.Second
 
-// SetExtenderDirectoryFallback makes strategies of these settings reach the
-// platform through an extender of `directory` when a direct connection fails.
-// It does nothing for a nil directory or for settings with a proxy: a proxied
-// strategy keeps its path.
-func (self *ClientStrategySettings) SetExtenderDirectoryFallback(directory *ExtenderDirectory) {
-	if directory == nil || self.ConnectSettings.ProxySettings != nil {
-		return
-	}
-	self.ExtenderDirectory = directory
-	self.ExtenderDirectoryFallback = true
-	self.ConnectSettings.ConnectTimeout = extenderFallbackConnectTimeout
-	self.ConnectSettings.TlsTimeout = extenderFallbackConnectTimeout
-	self.ConnectSettings.RequestTimeout = extenderFallbackRequestTimeout
+var errExtenderFallbackOff = errors.New("the extender fallback is off")
+
+// ExtenderFallback is the operator's permission to reach the platform's api
+// through an extender of a directory. It starts off. While it is off a strategy
+// that holds it behaves as one without it: the directory is not even opened.
+// Turning it off ends the requests in flight through an extender and closes
+// their connections.
+type ExtenderFallback struct {
+	directory func() *ExtenderDirectory
+
+	lock       sync.Mutex
+	session    context.Context
+	end        context.CancelFunc
+	strategies map[weak.Pointer[ClientStrategy]]bool
+
+	attempts  atomic.Uint64
+	successes atomic.Uint64
 }
 
-// Whether the extender dialers of this strategy come from the directory. A
-// manual extender (SetCustomExtenders) replaces discovery.
+// NewExtenderFallback takes the directory as a function, which is called only
+// while the fallback is on. It may return nil.
+func NewExtenderFallback(directory func() *ExtenderDirectory) *ExtenderFallback {
+	return &ExtenderFallback{directory: directory, strategies: map[weak.Pointer[ClientStrategy]]bool{}}
+}
+
+// SetEnabled turns the fallback on or off and returns the previous value.
+func (self *ExtenderFallback) SetEnabled(enabled bool) bool {
+	strategies := []*ClientStrategy{}
+	previous := func() bool {
+		self.lock.Lock()
+		defer self.lock.Unlock()
+		previous := self.session != nil
+		if enabled == previous {
+			return previous
+		}
+		if enabled {
+			self.session, self.end = context.WithCancel(context.Background())
+			return previous
+		}
+		self.end()
+		self.session, self.end = nil, nil
+		for ref := range self.strategies {
+			if strategy := ref.Value(); strategy != nil {
+				strategies = append(strategies, strategy)
+			}
+		}
+		return previous
+	}()
+	for _, strategy := range strategies {
+		strategy.dropDirectoryExtenderDialers(func(*clientDialer) bool { return true })
+	}
+	return previous
+}
+
+func (self *ExtenderFallback) Enabled() bool {
+	return self.currentSession() != nil
+}
+
+// Counts are the requests tried through an extender and those that worked.
+func (self *ExtenderFallback) Counts() (attempts uint64, successes uint64) {
+	return self.attempts.Load(), self.successes.Load()
+}
+
+func (self *ExtenderFallback) currentSession() context.Context {
+	if self == nil {
+		return nil
+	}
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return self.session
+}
+
+func (self *ExtenderFallback) currentDirectory() *ExtenderDirectory {
+	if self.currentSession() == nil || self.directory == nil {
+		return nil
+	}
+	return self.directory()
+}
+
+// addStrategy registers a strategy with a weak reference, so that the fallback
+// does not keep it alive.
+func (self *ExtenderFallback) addStrategy(strategy *ClientStrategy) {
+	if self == nil {
+		return
+	}
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	for ref := range self.strategies {
+		if known := ref.Value(); known == nil || known.Closed() {
+			delete(self.strategies, ref)
+		}
+	}
+	self.strategies[weak.Make(strategy)] = true
+}
+
+// SetExtenderFallback makes strategies of these settings reach the platform
+// through an extender when a direct connection fails and `fallback` is on. It
+// does nothing for settings with a proxy: a proxied strategy keeps its path.
+func (self *ClientStrategySettings) SetExtenderFallback(fallback *ExtenderFallback) {
+	if fallback == nil || self.ConnectSettings.ProxySettings != nil {
+		return
+	}
+	self.ExtenderFallback = fallback
+	self.ExtenderFallbackRequestTimeout = extenderFallbackRequestTimeout
+}
+
+// The directory extender dialers of this strategy come from, nil while it uses
+// none. A manual extender (SetCustomExtenders) replaces discovery.
+func (self *ClientStrategy) fallbackDirectory() *ExtenderDirectory {
+	if self.settings.ExtenderFallback == nil || self.settings.ConnectSettings.ProxySettings != nil {
+		return nil
+	}
+	if !self.settings.ExtenderFallback.Enabled() {
+		return nil
+	}
+	manual := func() bool {
+		self.mutex.Lock()
+		defer self.mutex.Unlock()
+		return 0 < len(self.extenderIpSecrets)
+	}()
+	if manual {
+		return nil
+	}
+	return self.settings.ExtenderFallback.currentDirectory()
+}
+
 func (self *ClientStrategy) usesExtenderDirectory() bool {
-	if !self.settings.ExtenderDirectoryFallback || self.settings.ExtenderDirectory == nil ||
-		self.settings.ConnectSettings.ProxySettings != nil {
+	return self.fallbackDirectory() != nil
+}
+
+// requestTimeout is the budget of one request. It is longer while the fallback
+// is on, so that a direct path that takes the whole ordinary budget still
+// leaves time for the extenders.
+func (self *ClientStrategy) requestTimeout() time.Duration {
+	if self.usesExtenderDirectory() {
+		return max(self.settings.RequestTimeout, self.settings.ExtenderFallbackRequestTimeout)
+	}
+	return self.settings.RequestTimeout
+}
+
+// relayContext bounds one request over a directory extender to the permission
+// its dialer was made under. The returned function ends the attempt. For any
+// other dialer it changes nothing.
+func (self *ClientStrategy) relayContext(ctx context.Context, dialer *clientDialer) (context.Context, func(error)) {
+	if !dialer.fromDirectory {
+		return ctx, func(error) {}
+	}
+	fallback := self.settings.ExtenderFallback
+	fallback.attempts.Add(1)
+	relayCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(dialer.relaySession, cancel)
+	if dialer.relaySession.Err() != nil {
+		cancel()
+	}
+	return relayCtx, func(err error) {
+		stop()
+		cancel()
+		if err == nil {
+			fallback.successes.Add(1)
+		}
+		if dialer.relaySession.Err() != nil {
+			// this attempt may have rebuilt the pool after the drop
+			dialer.Close()
+		}
+	}
+}
+
+// relayDial is dial while session lasts. The http transport runs a dial apart
+// from the request that asked for it, so the request's context does not end it.
+func relayDial(session context.Context, dial DialTlsContextFunction) DialTlsContextFunction {
+	return func(ctx context.Context, network string, address string) (net.Conn, error) {
+		if session.Err() != nil {
+			return nil, errExtenderFallbackOff
+		}
+		dialCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(session, cancel)()
+		conn, err := dial(dialCtx, network, address)
+		if err == nil && session.Err() != nil {
+			conn.Close()
+			return nil, errExtenderFallbackOff
+		}
+		return conn, err
+	}
+}
+
+// relayReady adds the directory's extenders and reports whether the strategy
+// has any. Without one, the direct dialers keep the whole request.
+func (self *ClientStrategy) relayReady() bool {
+	if !self.usesExtenderDirectory() {
 		return false
 	}
+	self.expandDirectoryExtenderDialers()
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	return len(self.extenderIpSecrets) == 0
+	for dialer := range self.dialers {
+		if dialer.fromDirectory {
+			return true
+		}
+	}
+	return false
 }
 
 // The dialer priority of a carrier: tcp before quic before dns.
@@ -79,7 +256,11 @@ func (self *ClientStrategy) directPhase(ctx context.Context) (context.Context, c
 // expandDirectoryExtenderDialers adds one dialer per carrier of new directory
 // addresses. The directory is read with no lock held.
 func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []*clientDialer, expandedExtenderIps []netip.Addr) {
-	directory := self.settings.ExtenderDirectory
+	directory := self.fallbackDirectory()
+	session := self.settings.ExtenderFallback.currentSession()
+	if directory == nil || session == nil {
+		return
+	}
 
 	profileCount := 0
 	func() {
@@ -144,7 +325,7 @@ func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []
 
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	if self.closed.Load() || len(self.extenderIpSecrets) != 0 {
+	if self.closed.Load() || len(self.extenderIpSecrets) != 0 || session.Err() != nil {
 		return
 	}
 	// another expansion may have added dialers while this one read the directory
@@ -176,10 +357,11 @@ func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []
 			description:        fmt.Sprintf("extender %s", extenderConfig.Profile.ConnectMode),
 			minimumWeight:      self.settings.ExtenderMinimumWeight,
 			priority:           directoryExtenderPriority(extenderConfig.Profile.ConnectMode),
-			dialTlsContext:     newExtenderDialTlsContext(&self.settings.ConnectSettings, extenderConfig, clientWebSocketNextProtos),
-			httpDialTlsContext: newExtenderDialTlsContext(&self.settings.ConnectSettings, extenderConfig, clientHttpNextProtos),
+			dialTlsContext:     relayDial(session, newExtenderDialTlsContext(&self.settings.ConnectSettings, extenderConfig, clientWebSocketNextProtos)),
+			httpDialTlsContext: relayDial(session, newExtenderDialTlsContext(&self.settings.ConnectSettings, extenderConfig, clientHttpNextProtos)),
 			extenderConfig:     extenderConfig,
 			fromDirectory:      true,
+			relaySession:       session,
 			createTime:         now,
 			settings:           self.settings,
 		}
@@ -195,10 +377,19 @@ func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []
 // not. The drop of a working one is what makes a direct connection get tried
 // again after it recovers.
 func (self *ClientStrategy) collapseDirectoryExtenderDialers(now time.Time) {
-	directory := self.settings.ExtenderDirectory
-	if directory == nil {
+	if self.settings.ExtenderFallback == nil {
 		return
 	}
+	directory := self.fallbackDirectory()
+	self.dropDirectoryExtenderDialers(func(dialer *clientDialer) bool {
+		return directory == nil || self.settings.ExtenderDropTimeout <= now.Sub(dialer.createTime) ||
+			!directory.AddressUsable(dialer.extenderConfig.Ip)
+	})
+}
+
+// dropDirectoryExtenderDialers closes the directory dialers that drop picks. It
+// is asked with no lock held.
+func (self *ClientStrategy) dropDirectoryExtenderDialers(drop func(*clientDialer) bool) {
 	dialers := []*clientDialer{}
 	func() {
 		self.mutex.Lock()
@@ -209,13 +400,7 @@ func (self *ClientStrategy) collapseDirectoryExtenderDialers(now time.Time) {
 			}
 		}
 	}()
-	dropped := []*clientDialer{}
-	for _, dialer := range dialers {
-		if self.settings.ExtenderDropTimeout <= now.Sub(dialer.createTime) ||
-			!directory.AddressUsable(dialer.extenderConfig.Ip) {
-			dropped = append(dropped, dialer)
-		}
-	}
+	dropped := slices.DeleteFunc(dialers, func(dialer *clientDialer) bool { return !drop(dialer) })
 	if len(dropped) == 0 {
 		return
 	}

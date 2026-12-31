@@ -26,8 +26,16 @@ func newTestFallbackDirectory(t *testing.T) *ExtenderDirectory {
 func testFallbackSettings(directory *ExtenderDirectory) *ClientStrategySettings {
 	settings := DefaultClientStrategySettings()
 	settings.DisableIpv6 = true
-	settings.SetExtenderDirectoryFallback(directory)
+	settings.SetExtenderFallback(testEnabledFallback(directory))
+	// the tests set their own budget
+	settings.ExtenderFallbackRequestTimeout = 0
 	return settings
+}
+
+func testEnabledFallback(directory *ExtenderDirectory) *ExtenderFallback {
+	fallback := NewExtenderFallback(func() *ExtenderDirectory { return directory })
+	fallback.SetEnabled(true)
+	return fallback
 }
 
 // A proxied strategy and the direct-only strategies get no directory dialers.
@@ -36,16 +44,15 @@ func TestExtenderDirectoryFallbackKeepsProxyAndDirectPaths(t *testing.T) {
 
 	proxied := DefaultClientStrategySettings()
 	proxied.ProxySettings = &ProxySettings{Address: "127.0.0.1:1", Network: "tcp"}
-	proxied.SetExtenderDirectoryFallback(directory)
-	if proxied.ExtenderDirectory != nil || proxied.ExtenderDirectoryFallback ||
-		proxied.RequestTimeout != DefaultClientStrategySettings().RequestTimeout {
+	proxied.SetExtenderFallback(testEnabledFallback(directory))
+	if proxied.ExtenderDirectory != nil || proxied.ExtenderFallback != nil || proxied.ExtenderFallbackRequestTimeout != 0 {
 		t.Fatal("proxied settings changed")
 	}
 
-	nilDirectory := DefaultClientStrategySettings()
-	nilDirectory.SetExtenderDirectoryFallback(nil)
-	if nilDirectory.ExtenderDirectoryFallback || nilDirectory.RequestTimeout != DefaultClientStrategySettings().RequestTimeout {
-		t.Fatal("settings changed with no directory")
+	nilDirectory := NewClientStrategy(t.Context(), testFallbackSettings(nil))
+	defer nilDirectory.Close()
+	if nilDirectory.usesExtenderDirectory() || nilDirectory.requestTimeout() != DefaultClientStrategySettings().RequestTimeout {
+		t.Fatal("the fallback is in use with no directory")
 	}
 
 	direct := NewDirectClientStrategy(t.Context(), testFallbackSettings(directory), 0)

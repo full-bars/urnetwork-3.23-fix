@@ -163,6 +163,8 @@ var controlKeyCanonical = map[string]string{
 	"dns_backup":                  "dns_backup",
 	"connection-region":           "connection_region",
 	"connection_region":           "connection_region",
+	"connection-recovery":         "connection_recovery",
+	"connection_recovery":         "connection_recovery",
 	"p2p-source-binding":          "p2p_source_binding",
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
@@ -354,7 +356,7 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup", "connection_recovery":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:
@@ -849,12 +851,20 @@ func applyControlOverride(p Provider, op, key, value string, dryRun bool) (bool,
 // strategy follow the provider's DNS settings.
 func applyDnsSettings(stateDir string) error {
 	backupErr := applyDnsBackupSetting(stateDir)
+	if backupErr != nil {
+		backupErr = fmt.Errorf("dns_backup setting could not be read, falling back to the default: %w", backupErr)
+	}
 	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
 	if err == nil && found {
-		// an unreadable value leaves no region picked
-		_ = connect.SetIngressCountryCode(value)
+		err = connect.SetIngressCountryCode(value)
 	}
-	return backupErr
+	if err != nil {
+		err = fmt.Errorf("connection_region setting could not be read, so this command may ask for the platform names in plain DNS: %w", err)
+	}
+	if backupErr != nil && err != nil {
+		return fmt.Errorf("%w; %w", backupErr, err)
+	}
+	return errors.Join(backupErr, err)
 }
 
 // applyDnsBackupSetting makes a one-shot command that builds its own connect

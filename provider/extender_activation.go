@@ -627,7 +627,7 @@ func extenderActivationStrategySettings() *connect.ClientStrategySettings {
 	settings := connect.DefaultClientStrategySettings()
 	// never through an extender: the platform lists the address it sees
 	settings.ExtenderDirectory = nil
-	settings.ExtenderDirectoryFallback = false
+	settings.ExtenderFallback = nil
 	settings.ExtenderNetworks = nil
 	settings.ExtenderHostnames = nil
 	settings.MaxExtenderCount = 0

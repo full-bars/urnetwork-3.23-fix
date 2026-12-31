@@ -52,7 +52,9 @@ func TestExtenderDirectoryFallbackReachesPlatform(t *testing.T) {
 					return nil, errors.New("no udp in this test")
 				},
 			}
-			settings.SetExtenderDirectoryFallback(directory)
+			fallback := connect.NewExtenderFallback(func() *connect.ExtenderDirectory { return directory })
+			fallback.SetEnabled(true)
+			settings.SetExtenderFallback(fallback)
 
 			strategy := connect.NewClientStrategy(ctx, settings)
 			defer strategy.Close()
@@ -127,10 +129,13 @@ func testBlackHoledDirectPath(t *testing.T, method string, connectTimeout time.D
 			return nil, errors.New("no udp in this test")
 		},
 	}
-	settings.SetExtenderDirectoryFallback(directory)
+	fallback := connect.NewExtenderFallback(func() *connect.ExtenderDirectory { return directory })
+	fallback.SetEnabled(true)
+	settings.SetExtenderFallback(fallback)
 	settings.ConnectTimeout = connectTimeout
 	settings.TlsTimeout = connectTimeout
 	settings.RequestTimeout = 4 * time.Second
+	settings.ExtenderFallbackRequestTimeout = 0
 
 	strategy := connect.NewClientStrategy(ctx, settings)
 	defer strategy.Close()

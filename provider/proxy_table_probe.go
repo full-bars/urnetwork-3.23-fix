@@ -421,7 +421,7 @@ func resolveProbeTargets(ctx context.Context, host string) []net.IP {
 	}
 	probeDNSCache.Unlock()
 
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	addrs, err := connect.LookupPlatformNetIP(ctx, "ip", host)
 	if err != nil || len(addrs) == 0 {
 		probeDNSCache.Lock()
 		probeDNSCache.fail[host] = time.Now()

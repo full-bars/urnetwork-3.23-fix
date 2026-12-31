@@ -324,6 +324,7 @@ func TestControlClient_AllKeysCanonicalizationAndValidation(t *testing.T) {
 		{"dns-servers", "dns_servers", "192.0.2.53"},
 		{"dns-backup", "dns_backup", "off"},
 		{"connection-region", "connection_region", "ir"},
+		{"connection-recovery", "connection_recovery", "on"},
 		{"p2p-source-binding", "p2p_source_binding", "count"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop", "on"},
 		{"send-window-growth", "send_window_growth", "on"},

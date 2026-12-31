@@ -90,6 +90,20 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, proxyDNSResolveTimeout)
 	defer resolveCancel()
 
+	if platformNameEncryptedOnly(host) {
+		// Encrypted or not at all. Without an answer the caller hands the name
+		// to the proxy, which resolves it on its own network.
+		addrs, err := lookupPlatformNameEncrypted(resolveCtx, "ip4", host)
+		if err != nil {
+			return "", false
+		}
+		ips := make([]string, len(addrs))
+		for i, addr := range addrs {
+			ips[i] = addr.String()
+		}
+		return chooseTargetAddr(ctx, host, ips), true
+	}
+
 	// Try the shared DohCache first (if one is registered).
 	cacheFailed := false
 	sharedDohCacheMu.Lock()
@@ -539,7 +553,7 @@ func (self *ConnectSettings) DialContext(ctx context.Context, network string, ad
 				netDialer,
 			)
 		} else {
-			dialContext = netDialer.DialContext
+			dialContext = PlatformDialContext(netDialer.DialContext)
 		}
 	}
 

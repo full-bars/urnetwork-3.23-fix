@@ -66,8 +66,8 @@ func TestIngressCountryAppliesOnlyToFollowingSettings(t *testing.T) {
 	if len(following.DnsResolverSettings.RemoteDohServersIpv4) != len(defaults.DnsResolverSettings.RemoteDohServersIpv4) {
 		t.Fatal("the caller's settings were changed")
 	}
-	if plain := bootstrapPlainDnsServers(effective, "udp4"); !slices.Equal(plain, RegionalDnsServerIps("cn")) {
-		t.Fatalf("plain last resort %v", plain)
+	if plain := bootstrapPlainDnsServers(effective, "udp4"); len(plain) != 0 {
+		t.Fatalf("plain servers with a region: %v", plain)
 	}
 
 	// the extender's forwarder, carried traffic and the tunnel
@@ -149,17 +149,40 @@ func TestPlatformNamesLeaveProxiedStrategiesAlone(t *testing.T) {
 	}
 }
 
-// A plain server the user named replaces the region's plain servers too.
-func TestNamedPlainServerWinsOverTheRegion(t *testing.T) {
+// The user's plain servers and DoH servers named by a host name are not used
+// with a region. The user's DoH server at an address leads.
+func TestNamedServersWithARegionAreEncryptedOnly(t *testing.T) {
 	setTestIngressCountry(t, "cn")
 	previous := userDnsServers.Load()
 	t.Cleanup(func() { userDnsServers.Store(previous) })
-	userDnsServers.Store(&DnsServers{PlainIpv4: []string{"192.0.2.53"}})
+	servers := DnsServers{
+		DohUrls:   []string{"https://dns.example/dns-query", "https://192.0.2.54/dns-query"},
+		PlainIpv4: []string{"192.0.2.53"},
+		PlainIpv6: []string{"2001:db8::53"},
+	}
+	userDnsServers.Store(&servers)
+	if plain, named := IgnoredRegionDnsServers(servers); plain != 2 || named != 1 {
+		t.Fatalf("ignored plain=%d named=%d", plain, named)
+	}
 
 	settings := DefaultDohSettings()
 	settings.FollowIngressCountry = true
+	effective := effectiveDohSettings(settings)
+	resolver := effective.DnsResolverSettings
+	if resolver.EnableLocalDns || resolver.EnableRemoteDns ||
+		0 < len(resolver.LocalDnsIpv4)+len(resolver.LocalDnsIpv6)+len(resolver.RemoteDnsIpv4)+len(resolver.RemoteDnsIpv6) ||
+		0 < len(bootstrapPlainDnsServers(effective, "udp4"))+len(bootstrapPlainDnsServers(effective, "udp6")) {
+		t.Fatalf("plain DNS is left: %+v", resolver)
+	}
+	urls := dohServerUrls(resolver.RemoteDohServersIpv4)
+	if urls[0] != "https://192.0.2.54/dns-query" || slices.Contains(urls, "https://dns.example/dns-query") {
+		t.Fatalf("servers %v", urls)
+	}
+
+	// with no region they are used as before
+	SetIngressCountryCode("")
 	if plain := bootstrapPlainDnsServers(effectiveDohSettings(settings), "udp4"); !slices.Equal(plain, []string{"192.0.2.53"}) {
-		t.Fatalf("plain last resort %v", plain)
+		t.Fatalf("plain servers with no region: %v", plain)
 	}
 }
 

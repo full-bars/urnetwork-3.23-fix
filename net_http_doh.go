@@ -162,9 +162,10 @@ type DohSettings struct {
 	// capacity.
 	NamedRemoteDohUrls []string
 	ConnectSettings
+	// presetDohUrls are the NamedRemoteDohUrls that a connection region added.
+	presetDohUrls []string
 	// IngressCountryCode is the country the operator declared the machine
-	// connects from, "" when none. It picks the plain resolvers of the last
-	// resort fallback (net_http_doh_bootstrap.go).
+	// connects from, "" when none. With one, these settings ask no plain DNS.
 	IngressCountryCode string
 	// FollowIngressCountry applies the process country
 	// (SetIngressCountryCode) to these settings. Set it only for the names the
@@ -836,6 +837,9 @@ func NewDohCache(settings *DohSettings) *DohCache {
 				return nil, err
 			}
 			current, lists := cache.view()
+			if current.IngressCountryCode != "" {
+				return nil, errPlainDnsRefused
+			}
 			localAddrs := lists.dnsResolverAddrs(current, true, network)
 			if len(localAddrs) == 0 {
 				return nil, fmt.Errorf("no remote DNS resolvers configured")
@@ -854,6 +858,9 @@ func NewDohCache(settings *DohSettings) *DohCache {
 				return nil, err
 			}
 			current, lists := cache.view()
+			if current.IngressCountryCode != "" {
+				return nil, errPlainDnsRefused
+			}
 			localAddrs := lists.dnsResolverAddrs(current, false, network)
 			if len(localAddrs) == 0 {
 				return nil, fmt.Errorf("no local DNS resolvers configured")
@@ -1322,7 +1329,15 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 	defer dohCancel()
 
 	resolverCtx := dohCtx
-	if reserve := self.settings.BootstrapPlainDnsReserve; reserve > 0 && bootstrapPlainDnsName(self.settings, q.Domain) {
+	settings, lists := self.view()
+	// Read again before each plain step: a region may be picked while this
+	// lookup runs.
+	encryptedOnly := func() bool {
+		return settings.IngressCountryCode != "" ||
+			self.settings.FollowIngressCountry && IngressCountryCode() != "" ||
+			platformNameEncryptedOnly(q.Domain)
+	}
+	if reserve := self.settings.BootstrapPlainDnsReserve; reserve > 0 && bootstrapPlainDnsName(self.settings, q.Domain) && !encryptedOnly() {
 		if deadline, ok := dohCtx.Deadline(); ok {
 			if share := min(reserve, time.Until(deadline)-reserve); share > 0 {
 				var cancel context.CancelFunc
@@ -1346,7 +1361,6 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 		}
 	}
 
-	settings, lists := self.view()
 	dohAsked := false
 	dohResponded := false
 	// private addresses of a public platform name, see checkDohAnswer
@@ -1443,7 +1457,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 		boundPlain()
 	}
 
-	if len(addrExpirations) == 0 && lookupFamilyEnabled && self.settings.DnsResolverSettings.EnableRemoteDns {
+	if len(addrExpirations) == 0 && lookupFamilyEnabled && self.settings.DnsResolverSettings.EnableRemoteDns && !encryptedOnly() {
 		// try the remote resolver. the per-lookup counter keeps this lookup's
 		// resolver attempts consecutive whichever other lookups run meanwhile.
 		resolvedIps, err := self.remoteResolver.LookupIP(dnsLookupCtx(resolverCtx, self.remoteDnsNext), lookupNetwork, q.Domain)
@@ -1475,7 +1489,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 		}
 	}
 
-	if len(addrExpirations) == 0 && lookupFamilyEnabled && self.settings.DnsResolverSettings.EnableLocalDns {
+	if len(addrExpirations) == 0 && lookupFamilyEnabled && self.settings.DnsResolverSettings.EnableLocalDns && !encryptedOnly() {
 		// try the local resolver, with its own per-lookup counter
 		resolvedIps, err := self.localResolver.LookupIP(dnsLookupCtx(resolverCtx, self.localDnsNext), lookupNetwork, q.Domain)
 		if err == nil {
@@ -1510,7 +1524,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 		cacheMiss = false
 	}
 
-	if len(addrExpirations) == 0 && !cacheMiss && lookupFamilyEnabled && plainCtx.Err() == nil && bootstrapPlainDnsName(self.settings, q.Domain) {
+	if len(addrExpirations) == 0 && !cacheMiss && lookupFamilyEnabled && plainCtx.Err() == nil && bootstrapPlainDnsName(self.settings, q.Domain) && !encryptedOnly() {
 		// The scope check above matches the ASCII form of the name, so the
 		// fallback asks for the same form. The pure-Go resolver rejects a name
 		// in Unicode form before it sends a query.
@@ -1527,6 +1541,10 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 				addLastResort(addr, int(minCacheTtl/time.Second))
 			}
 		}
+	}
+
+	if dohAsked && encryptedOnly() && !errors.Is(ctx.Err(), context.Canceled) {
+		notePlatformLookup(dohResponded)
 	}
 
 	if dohAsked && !dohResponded && dohAddrCount == 0 && 0 < len(addrExpirations) {

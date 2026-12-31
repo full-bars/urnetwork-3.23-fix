@@ -937,7 +937,7 @@ func (run *doctorPlatformRun) do() string {
 	defer cancel()
 	if err := applyDnsSettings(run.stateDir); err != nil && !run.dnsWarned {
 		run.dnsWarned = true
-		warning := fmt.Sprintf("dns_backup setting could not be read, falling back to the default: %v", err)
+		warning := err.Error()
 		if run.report != nil {
 			run.report.Warnings = append(run.report.Warnings, warning)
 		} else {

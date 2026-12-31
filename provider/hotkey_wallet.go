@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -44,6 +45,7 @@ import (
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/ss58"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/hotkeywallet"
 )
 
@@ -188,7 +190,12 @@ func hotkeyWalletCall(ctx context.Context, target hotkeyWalletTarget, method str
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	// with a connection region the api's name is not asked in plain DNS
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = connect.PlatformDialContext((&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext)
+	defer transport.CloseIdleConnections()
 	client := http.Client{
+		Transport:     transport,
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

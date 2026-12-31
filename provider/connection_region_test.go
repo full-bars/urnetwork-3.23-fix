@@ -1,10 +1,12 @@
 package main
 
 import (
-	"fmt"
+	"context"
+	"errors"
+	"net"
 	"testing"
-	"time"
 
+	"github.com/docopt/docopt-go"
 	"github.com/urnetwork/connect"
 )
 
@@ -47,65 +49,76 @@ func TestConnectionRegionControlKey(t *testing.T) {
 }
 
 // The activation post never takes an extender, and a proxied slot's settings
-// are left as they were.
+// are left as they were. The permission is off until the key is set.
 func TestPlatformApiSettingsKeepActivationAndProxyPaths(t *testing.T) {
 	activation := extenderActivationStrategySettings()
-	if activation.ExtenderDirectory != nil || activation.ExtenderDirectoryFallback {
+	if activation.ExtenderDirectory != nil || activation.ExtenderFallback != nil {
 		t.Fatal("the activation strategy can use an extender")
 	}
 
-	directory := connect.NewExtenderDirectory(t.Context(), connect.DefaultExtenderDirectorySettings())
-	defer directory.Close()
-	direct := providerPlatformApiSettings("https://api.example.com", directory)
-	if direct.ExtenderDirectory != directory || !direct.ExtenderDirectoryFallback {
-		t.Fatal("the direct strategy has no extender fallback")
+	direct := providerPlatformApiSettings("https://api.example.com")
+	if direct.ExtenderDirectory != nil || direct.ExtenderFallback != globalConnectionRecovery {
+		t.Fatal("the direct api strategy does not follow connection_recovery")
+	}
+	if globalConnectionRecovery.Enabled() {
+		t.Fatal("connection_recovery is on by default")
 	}
 	// the strategy of the platform transports
 	slot := providerClientStrategySettings("https://api.example.com")
-	if slot.ExtenderDirectory != nil || slot.ExtenderDirectoryFallback {
+	if slot.ExtenderDirectory != nil || slot.ExtenderFallback != nil {
 		t.Fatal("a slot's transport settings can use an extender")
 	}
 	slot.ProxySettings = &connect.ProxySettings{Address: "127.0.0.1:1", Network: "tcp"}
-	slot.SetExtenderDirectoryFallback(directory)
-	if slot.ExtenderDirectory != nil {
+	slot.SetExtenderFallback(globalConnectionRecovery)
+	if slot.ExtenderFallback != nil {
 		t.Fatal("a proxied slot can use an extender")
 	}
 }
 
-func TestConnectionRegionSuggestion(t *testing.T) {
-	setTestConnectionRegion(t, "")
-	now := time.Unix(1_800_000_000, 0)
-	lines := []string{}
-	suggestion := &connectionRegionSuggestion{
-		now: func() time.Time { return now },
-		log: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) },
+func TestConnectionRecoveryControlKey(t *testing.T) {
+	t.Cleanup(func() { globalConnectionRecovery.SetEnabled(false) })
+	for value, ok := range map[string]bool{"on": true, "off": true, "yes": false, "": false} {
+		if err := validateControlValue(connectionRecoveryKey, value); (err == nil) != ok {
+			t.Errorf("%q: %v", value, err)
+		}
 	}
-
-	suggestion.observe(false)
-	now = now.Add(connectionRegionSuggestAfter - time.Second)
-	suggestion.observe(false)
-	if len(lines) != 0 {
-		t.Fatalf("logged early: %v", lines)
+	if needsRestart(connectionRecoveryKey) {
+		t.Error("the setting needs a restart")
 	}
-	// a connection starts the count again
-	suggestion.observe(true)
-	suggestion.observe(false)
-	now = now.Add(connectionRegionSuggestAfter)
-	suggestion.observe(false)
-	suggestion.observe(false)
-	if len(lines) != 1 {
-		t.Fatalf("lines %v", lines)
+	state := newControlState()
+	if value := connectionRecoveryValue(state); value != "off" {
+		t.Fatalf("default %q", value)
 	}
-	now = now.Add(connectionRegionSuggestEvery)
-	suggestion.observe(false)
-	if len(lines) != 2 {
-		t.Fatalf("not repeated: %v", lines)
+	for _, value := range []string{"on", "off"} {
+		if err := applyLiveSideEffect(connectionRecoveryKey, value); err != nil {
+			t.Fatal(err)
+		}
+		if globalConnectionRecovery.Enabled() != (value == "on") {
+			t.Fatalf("%s was not applied", value)
+		}
 	}
-
+	// a region does not give the permission
 	setTestConnectionRegion(t, "cn")
-	now = now.Add(connectionRegionSuggestEvery)
-	suggestion.suggest()
-	if len(lines) != 2 {
-		t.Fatalf("suggested with a region set: %v", lines)
+	if err := applyLiveSideEffect(connectionRegionKey, "ir"); err != nil || globalConnectionRecovery.Enabled() {
+		t.Fatalf("a region turned recovery on: %v", err)
+	}
+}
+
+func TestConnectUrlDomainIsProtected(t *testing.T) {
+	withTempHome(t)
+	opts := docopt.Opts{"--connect_url": "wss://connect.split.example", "--api_url": "https://api.example.com"}
+	if connectUrl, err := resolveConnectUrl(opts); err != nil || connectUrl != "wss://connect.split.example" {
+		t.Fatalf("%q %v", connectUrl, err)
+	}
+	setTestConnectionRegion(t, "kz")
+	refused := errors.New("the name reached the dialer")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// the lookup ends at once with this context, and the dialer is never called
+	_, err := connect.PlatformDialContext(func(context.Context, string, string) (net.Conn, error) {
+		return nil, refused
+	})(ctx, "tcp", "connect.split.example:443")
+	if err == nil || errors.Is(err, refused) {
+		t.Fatalf("dial: %v", err)
 	}
 }

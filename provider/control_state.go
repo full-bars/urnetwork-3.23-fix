@@ -269,6 +269,7 @@ var controlKeys = map[string]bool{
 	"dns_servers":                 true,
 	"dns_backup":                  true,
 	"connection_region":           true,
+	"connection_recovery":         true,
 	"oom_cap":                     true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,

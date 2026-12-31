@@ -49,7 +49,8 @@ func checkDohAnswer(settings *DohSettings, serverUrl string, name string, result
 	if settings.carriedNames || len(result.AddrTtls) == 0 || !publicPlatformName(name) {
 		return result
 	}
-	trustPrivate := slices.Contains(settings.NamedRemoteDohUrls, serverUrl)
+	// a region's preset is no server the owner runs, so it gets no such trust
+	trustPrivate := slices.Contains(settings.NamedRemoteDohUrls, serverUrl) && !slices.Contains(settings.presetDohUrls, serverUrl)
 	lastResort := map[netip.Addr]int{}
 	removed := false
 	for addr, ttl := range result.AddrTtls {

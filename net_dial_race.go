@@ -210,6 +210,9 @@ func dialAddrRandomFromContext(ctx context.Context) dialAddrRandom {
 // callers pass dialResolver(custom) so the platform's egress-bound resolver is
 // used while this process provides a tunnel.
 func resolveDialAddrs(ctx context.Context, resolver *net.Resolver, network string, host string) ([]netip.Addr, error) {
+	if platformNameEncryptedOnly(host) {
+		return lookupPlatformNameEncrypted(ctx, network, host)
+	}
 	addrs, err := resolver.LookupNetIP(ctx, lookupNetworkForDial(network), host)
 	if err != nil {
 		return nil, err

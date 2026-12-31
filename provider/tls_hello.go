@@ -92,6 +92,9 @@ func initTlsHelloForCommand() {
 	if err := applyConnectionRegion(connectionRegionValue(state)); err != nil {
 		tlog("[control] failed to apply connection_region: %s\n", err)
 	}
+	if stateErr != nil {
+		tlog("⚠️ [control] connection_region could not be read. If you had set one, this command may ask for the platform names in plain DNS.\n")
+	}
 	queueErr := replayPendingKey(state, "dns_backup")
 	if errors.Is(queueErr, fs.ErrNotExist) {
 		queueErr = nil
