@@ -82,7 +82,7 @@
 
 - **The apps' speed test works through this provider.** The provider answers the test addresses (198.18.0.0/15 and 2001:2::/48, TCP) from memory and never dials them.
 
-- **Backup DoH servers.** When none of the five default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A response from a default server, an error code included, keeps the backups out, with two exceptions. For five minutes after the default servers gave no response, the backups are also asked when the default tried first gives no response within about a second. A private or false address for a platform name from a default server does not keep them out either. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
+- **Backup DoH servers.** When the default DoH servers do not answer, the provider asks backup resolvers. Each resolver asked learns the name. They are on by default, and `urnet-tools set dns-backup off` turns them off without a restart.
 
 - **Your own DNS servers.** `urnet-tools set dns-servers <list>` takes https DoH urls and ip addresses, comma separated. A DoH url is asked before the default servers. An ip address replaces the built-in plain DNS servers. It applies without a restart, and `off` clears it.
 
