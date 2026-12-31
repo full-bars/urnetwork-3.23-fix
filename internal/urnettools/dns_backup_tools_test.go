@@ -76,12 +76,12 @@ func TestProxyDoctorPlatformHonorsDnsBackupOff(t *testing.T) {
 		connect.SetDohBackupEnabled(true)
 	})
 	seen := false
-	proxyDoctorPlatformNewStrategy = func(ctx context.Context) *connect.ClientStrategy {
+	proxyDoctorPlatformNewStrategy = func(ctx context.Context, apiURL string) *connect.ClientStrategy {
 		seen = true
 		if connect.DohBackupEnabled() {
 			t.Error("proxy doctor built its strategy with backups on while dns_backup is off")
 		}
-		return origNewStrategy(ctx)
+		return origNewStrategy(ctx, apiURL)
 	}
 	connect.SetDohBackupEnabled(true)
 	out, err := f.run()
@@ -171,12 +171,12 @@ func TestProxyDoctorPlatformWarnsWhenDnsBackupSettingUnreadable(t *testing.T) {
 		connect.SetDohBackupEnabled(true)
 	})
 	seen := false
-	proxyDoctorPlatformNewStrategy = func(ctx context.Context) *connect.ClientStrategy {
+	proxyDoctorPlatformNewStrategy = func(ctx context.Context, apiURL string) *connect.ClientStrategy {
 		seen = true
 		if !connect.DohBackupEnabled() {
 			t.Error("proxy doctor turned backups off while dns_backup could not be read")
 		}
-		return origNewStrategy(ctx)
+		return origNewStrategy(ctx, apiURL)
 	}
 	connect.SetDohBackupEnabled(true)
 	out, err := f.run()

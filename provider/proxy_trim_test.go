@@ -9,6 +9,36 @@ import (
 	"testing"
 )
 
+// TestSelectWorstDroppedRankedBelowEveryOther pins the rule that a proxy in
+// the slow-retry dropped state ranks below every other proxy in a trim choice,
+// regardless of its health, grade or earnings.
+func TestSelectWorstDroppedRankedBelowEveryOther(t *testing.T) {
+	state := map[string]ProxyEntry{
+		"dropped:1": {Health: "up", Score: 0.99, Graded: true},
+		"dead:1":    {Health: "dead", Score: 0.05, Graded: true},
+		"good:1":    {Health: "up", Score: 0.9, Graded: true},
+	}
+	traffic := map[string]uint64{
+		"dropped:1": 100 << 20,
+		"dead:1":    0,
+		"good:1":    0,
+	}
+	running := []string{"dropped:1", "dead:1", "good:1"}
+	dropped := func(k string) bool { return k == "dropped:1" }
+
+	got := selectWorstRunningProxiesWithDropped(state, nil, traffic, running, 1, dropped)
+	if len(got) != 1 || got[0] != "dropped:1" {
+		t.Fatalf("shed 1 = %v, want [dropped:1] (dropped below dead, idle and cheap)", got)
+	}
+	got = selectWorstRunningProxiesWithDropped(state, nil, traffic, running, 2, dropped)
+	want := []string{"dropped:1", "dead:1"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("shed 2[%d] = %s, want %s (got %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
 // TestSelectWorstRunningProxies pins the shed order: dead first, then confirmed F-tier
 // (score 0.1 < 0.595), then ungraded (0.595), then C-tier (0.7), then A-tier (0.9).
 func TestSelectWorstRunningProxies(t *testing.T) {

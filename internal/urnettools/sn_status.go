@@ -78,7 +78,9 @@ var newSnStatusAPI = func(_ context.Context, apiUrl string, byJwt string) snStat
 	default:
 		connect.SetTlsClientHelloChrome(true)
 	}
-	strategy := connect.NewClientStrategyWithDefaults(context.Background())
+	settings := connect.DefaultClientStrategySettings()
+	settings.SetPlatformNames(apiUrl)
+	strategy := connect.NewClientStrategy(context.Background(), settings)
 	api := connect.NewBringYourApi(context.Background(), strategy, apiUrl)
 	api.SetByJwt(byJwt)
 	return api
@@ -223,8 +225,8 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	var errs []string
 	var warnings []string
 	epochKnown := false
-	if err := applyDnsBackupSetting(stateDir); err != nil {
-		warnings = append(warnings, fmt.Sprintf("dns_backup setting could not be read, falling back to the default: %v", err))
+	if err := applyDnsSettings(stateDir); err != nil {
+		warnings = append(warnings, err.Error())
 	}
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 

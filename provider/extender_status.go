@@ -147,8 +147,12 @@ type extenderControlReading struct {
 	CarrierBytes []extenderCarrierBytesReading `json:"carrier_bytes,omitempty"`
 	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began, 0
 	// when the tally has not seen the extender yet.
-	CarrierBytesSinceUnixMs int64                     `json:"carrier_bytes_since_unix_ms,omitempty"`
-	Discovery               extenderDiscoverySnapshot `json:"discovery"`
+	CarrierBytesSinceUnixMs int64 `json:"carrier_bytes_since_unix_ms,omitempty"`
+	// ServiceBytes is every byte the extender moved, by service, and
+	// ServiceBytesSinceUnixMs when its saved lifetime totals began.
+	ServiceBytes            []extenderServiceBytesReading `json:"service_bytes,omitempty"`
+	ServiceBytesSinceUnixMs int64                         `json:"service_bytes_since_unix_ms,omitempty"`
+	Discovery               extenderDiscoverySnapshot     `json:"discovery"`
 	// the router port mapping, nil when no role runs
 	PortMapping *extenderPortMappingReading `json:"port_mapping,omitempty"`
 }
@@ -228,6 +232,9 @@ func (m *extenderManager) Reading() extenderControlReading {
 		reading.CarrierBytesSinceUnixMs = bytesSince.UnixMilli()
 	}
 	reading.CarrierBytes = carrierBytesReadings(snapshot.CarrierBytes, bytesLifetime)
+	servicesSince, servicesLifetime := m.serviceBytesLifetime()
+	reading.ServiceBytesSinceUnixMs = unixMs(servicesSince)
+	reading.ServiceBytes = serviceBytesReadings(snapshot.ServiceBytes, servicesLifetime)
 	reading.Served = m.tallyWindows()
 
 	portUp := func(carrier string) (bool, string) {

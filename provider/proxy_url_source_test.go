@@ -32,6 +32,11 @@ func withTempHome(t *testing.T) string {
 	prevHistory := globalProxyFailureHistory
 	globalProxyFailureHistory = &proxyFailureHistory{failures: map[string]int{}}
 	t.Cleanup(func() { globalProxyFailureHistory = prevHistory })
+	// The slow-retry drop state is process-wide too: ranking reads it, and a
+	// test that marks a proxy dropped must not leak into the next test.
+	prevSlowRetry := globalProxySlowRetryState
+	globalProxySlowRetryState = newProxySlowRetryState()
+	t.Cleanup(func() { globalProxySlowRetryState = prevSlowRetry })
 	trimCapSeen.Store(0)
 	trimCapSourceSeen.Store("")
 	t.Cleanup(func() { trimCapSeen.Store(0); trimCapSourceSeen.Store("") })

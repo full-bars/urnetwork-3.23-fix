@@ -32,6 +32,7 @@
 - Root has its own copy of `urnet-tools`. `/usr/local/bin/urnet-tools`, `urtop` and `urlogs` are launchers that start it for root, and start the account's own copy for the account. See `docs/root-safety.md`.
 - `urnet-tools extender setup` gives the port capability only to a provider build.
 - The OpenRC installer links root's `urnet-tools` to root's copy also when the install is in a home, and changes the owner of the state directory only inside the service account's home.
+- The Docker login panic line is logged as `PANIC: [redacted]`. A panic value can hold credentials, so it is not written to the log or the failure log.
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
@@ -49,14 +50,28 @@
 
 ### Monitoring
 
+- **Every byte the extender moves is counted.** Gossip, the directory feed, probes, the site for visitors, name lookups and handshakes were in no counter. `urnet-tools extender status` and `top` show relayed traffic, extender services and the total, and keep the lifetime figures across restarts. `/metrics` adds `urnet_extender_service_bytes_total{service,carrier,direction}` and `urnet_extender_all_bytes_total{direction}`. The existing relay counters keep their meaning.
 - **Menu rows can be clicked in `top`.** A click on a row steps it forward, the left arrow steps it back and a click outside the menu closes it. Before, any click closed the menu.
 - **The capability scan view fills the screen.** While a scan runs, `top` draws the scan radar over the whole terminal and returns to the dashboard when the scan ends. `Esc` returns early without stopping the scan. The per proxy results refresh every 5 seconds during a scan.
 - **Encryption in status and top.** `urnet-tools status`, and the `N` popup of `top`, show post-quantum, classical and TLS only figures, now and all time. A figure the provider does not report reads `unknown`. `/metrics` adds the live `urnet_peers_tls_only` gauge.
 - **Proxy health metrics use live health.** `urnet_proxy_health` puts a proxy that was up only in the saved state under `last_known_up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and not reached yet.
 - **A "TLS only" count.** Peers served without end to end encryption, for example apps with post-quantum turned off, were in neither the post-quantum nor the classical count. The `[lifetime]` line now shows `tls-only=`, and `/metrics` has `urnet_peers_tls_only_total` and `urnet_lifetime_peers_tls_only_total`. It counts peers, not sessions, when a peer leaves.
 
+### Camouflage splice
+
+- With the splice on, a connection that cannot be checked closes without an answer, and the cost per borrowed site is capped. The splice stays off by default.
+
+### Connection region and recovery
+
+- **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH only, with the region's DoH servers ahead of the defaults (cn, ru). There is no plain DNS fallback, and plain servers in `dns_servers` are ignored for these names with a warning. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
+- **New `connection_recovery` setting.** `urnet-tools set connection-recovery on` lets sign-in and API requests go through an extender when a direct connection fails. Off by default. The tool first says what a relay learns. Turning it off ends such requests at once. Proxy slots, platform transports and the extender activation never use it. With `--all-operators`, each operator needs its own permission.
+- **An unreadable region never becomes off.** The provider still starts, uses encrypted DNS only for the platform names and says so. A region on the base install also covers the `--all-operators` children.
+- **A node that cannot get online says so.** The log (once for an outage), `urnet-tools status` and `top` say what failed, which settings to try and what each one reveals.
+- **Regional DNS lists follow upstream connect.** `ir` is Shecan and Electro. `kz` is Cloudflare and Quad9 (was Google). `ru` uses NSDI's recursive resolvers. `tr` and `tm` have no list.
+
 ### Extender
 
+- **Extender traffic is logged every 15 minutes.** The provider writes `[extender] traffic last 15m` with the relayed bytes, the extender service bytes, the total and the received and sent split. These figures are not billable. The first line comes after the first period.
 - **The log says when a carrier is lost or recovered.** At most one `[extender]` line per 5 minutes counts the losses and recoveries of tcp 443, udp 443, udp 4053, udp 53 and WebRTC. A window without a change writes nothing, and pending counts are written when the provider stops.
 - **Each extender carrier has its own switch.** `urnet-tools set extender-tcp443`, `extender-udp443`, `extender-udp4053` and `extender-udp53`, or the matching `URNETWORK_EXTENDER_*` variables. All are on by default. With all four off and the WebRTC carrier off, the extender stays idle.
 - **WebRTC sessions are limited.** One extender answers at most 64 sessions at once, and 8 from one source.
@@ -78,7 +93,7 @@
 - **A revoked extender key is posted again after a random wait of up to 5 minutes**, so that many hosts do not post at the same moment.
 - **Extender messages say whether to act.** A failed or rate limited probe and a lost gossip mesh now say that there is nothing to do or that traffic is not affected. A rate limited probe waits for the extender's `Retry-After`.
 - **The extender runs the camouflage role.** A client that holds the extender's camouflage key can reach the tcp carrier with a hello that looks like a borrowed site's. The key is published only while at least one borrowed name verifies. The borrowed-name list bundled in this build is empty, so no key is published yet and the status reads `not covered: no_verified_target`. The splice to the borrowed site stays off. Turn the role off with `urnet-tools set extender-camouflage off`.
-- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's own platform connection does not dial extenders from the directory.
+- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's platform connections do not dial extenders from the directory. Its own API requests can (see the connection region section).
 - **A limited extender keeps its Retry-After.** The provider waits at least as long as the extender names before it probes again, also when the extender leaves the probe window.
 - **A wrong host clock is corrected from the platform's answers.** The provider names the platform's api hosts to its connection strategies, so the camouflage clock can use their `Date` header.
 
@@ -115,6 +130,11 @@
 
 ### Fixed
 
+- **A panic no longer ends the provider.** A panic in a control command, a slot UDP loop or the sign-in renewal watcher is logged with its stack, and the provider keeps running. The renewal watcher starts again. A panic in a UDP or IPv6 proxy probe is logged with its stack. The proxy keeps its last verdict, or `unknown`, and a capability scan can end incomplete.
+- **A failed identity replacement releases its locks.** A panic during a replacement no longer keeps the create turn, the admission slot or the handoff lock, so later replacements and hot restarts do not wait forever.
+- **A closed session frees its capacity slot.** A session that left the map during cleanup could be refused at the limit while a slot was free.
+- **A verified visit is no longer counted as TLS only.** A restart could race the promotion of a new session epoch.
+- **The Tailscale `/metrics` check reads the answer.** If the Tailscale port is taken, the provider checks whether its own `/metrics` answers there. If it does, the start line says so instead of a failure.
 - **Uninstall removes the command links and PATH lines the installer added.** `urnet-tools uninstall` and the Linux uninstall script remove the links `urnet-tools`, `urnetwork`, `provider`, `urtop` and `urlogs` that point into the install. They look in `~/.local/bin` and `/usr/local/bin`. They also remove each `# == urnetwork-provider start` to `# == urnetwork-provider end` block that names the install, from `~/.bashrc`, `~/.profile` and `~/.zshrc`. Links and blocks of another install stay. A block with no end line stays. The Linux script accepts `-y`, `--yes`, `-f` and `--force`.
 - **Adding proxies no longer turns H3 off.** A node that gains proxies while running goes back to the `h3` default, `direct` (or `on` with `URNETWORK_H3`). Before, it applied `off` until the next restart. `urnet-tools unset h3` on a direct-only node now gives `on`, the same as a restart.
 - **A flapping proxy waits longer before it reconnects.** A proxy that keeps dropping and reconnecting backs off up to 15 minutes between tries.

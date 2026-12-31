@@ -180,7 +180,7 @@ func (self *ExtenderServer) dialDatagramForward(
 		self.reportError(ExtenderErrorStageDatagramForwardDial, err)
 		return nil, err
 	}
-	return forwardConn, nil
+	return self.countOutboundConn(extenderByteForward, forwardConn), nil
 }
 
 // The udp egress of this extender: the configured seam, or the forward dialer.

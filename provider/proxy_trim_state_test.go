@@ -318,6 +318,147 @@ func TestReload_DrainedTrimShedProxyDoesNotRetriggerReload(t *testing.T) {
 	}
 }
 
+// A runtime drop frees its cap slot: reload holds the dropped proxy (ranked
+// below every other) and admits the proxy that was waiting for the slot,
+// without any change to the operator's file.
+func TestReload_DroppedProxyFreesSlotForHeldProxy(t *testing.T) {
+	resetTrimCapSeen()
+	t.Cleanup(resetTrimCapSeen)
+	resetTrimHeld()
+	t.Cleanup(resetTrimHeld)
+	r, addrs, _ := trimFixtureRunning(t, 2)
+
+	// addrs[0] has dropped out of the running set (its slow-retry goroutine
+	// exited) and looks best on persisted health; addrs[2] is the held proxy
+	// and looks worst (dead, graded F).
+	r.cancelMapMu.Lock()
+	delete(r.cancelMap, addrs[0])
+	r.cancelMapMu.Unlock()
+	r.state.Proxies[addrs[0]] = ProxyEntry{ID: 1, Health: "connecting"}
+	r.state.Proxies[addrs[2]] = ProxyEntry{ID: 3, Health: "dead", Graded: true, Score: 0.1}
+	if err := writeProxyState(r.state); err != nil {
+		t.Fatal(err)
+	}
+	globalProxySlowRetryState.MarkDropped(addrs[0])
+	setTrimHeld(addrs[2], true)
+	if err := writeTrimTarget(2); err != nil {
+		t.Fatal(err)
+	}
+	sourceBefore, err := os.ReadFile(r.sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r.reload()
+
+	if _, launched := r.cancelMap[addrs[2]]; !launched {
+		t.Fatalf("held proxy %s was not admitted into the slot freed by the drop", addrs[2])
+	}
+	if _, launched := r.cancelMap[addrs[0]]; launched {
+		t.Fatalf("dropped proxy %s was relaunched instead of being held", addrs[0])
+	}
+	held := trimHeldSnapshot()
+	if !held[addrs[0]] {
+		t.Fatalf("dropped proxy %s is not marked held by the cap", addrs[0])
+	}
+	if held[addrs[2]] {
+		t.Fatalf("admitted proxy %s is still marked held", addrs[2])
+	}
+	if _, ok := r.state.Proxies[addrs[0]]; !ok {
+		t.Fatalf("dropped proxy %s lost its state entry", addrs[0])
+	}
+	sourceAfter, err := os.ReadFile(r.sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sourceAfter) != string(sourceBefore) {
+		t.Fatalf("the operator's proxy file changed:\nbefore:\n%s\nafter:\n%s", sourceBefore, sourceAfter)
+	}
+}
+
+// A drop signals a reload only when a cap holds another proxy back, so the
+// freed slot is filled promptly without relaunching the dropped proxy in a
+// tight loop when no cap is binding.
+func TestTriggerReloadAfterDrop(t *testing.T) {
+	withTempHome(t)
+	resetTrimHeld()
+	t.Cleanup(resetTrimHeld)
+	path, err := proxyReloadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTrimTarget(2); err != nil {
+		t.Fatal(err)
+	}
+
+	setTrimHeld("held:1", true)
+	before, _ := readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before+1 {
+		t.Fatalf("a drop with a held proxy under an active cap must trigger reload: seq %d -> %d", before, after)
+	}
+
+	// Only the failed key is marked: nothing is waiting for its slot.
+	resetTrimHeld()
+	setTrimHeld("dropped:1", true)
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with nothing else held must not trigger reload: seq %d -> %d", before, after)
+	}
+
+	// Held, but itself dropped: a reload would only swap one failed proxy for
+	// another, for ever.
+	savedSlow, savedHistory := globalProxySlowRetryState, globalProxyFailureHistory
+	t.Cleanup(func() { globalProxySlowRetryState, globalProxyFailureHistory = savedSlow, savedHistory })
+	globalProxySlowRetryState = LoadProxySlowRetryState()
+	globalProxySlowRetryState.MarkDropped("held-dropped:1")
+	resetTrimHeld()
+	setTrimHeld("held-dropped:1", true)
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with only a dropped proxy held must not trigger reload: seq %d -> %d", before, after)
+	}
+
+	// Held, but still backing off: the reload would skip it.
+	globalProxyFailureHistory = &proxyFailureHistory{failures: map[string]int{}}
+	globalProxyFailureHistory.SetBackoffUntil("held-backoff:1", time.Now().Add(time.Hour))
+	if globalProxyFailureHistory.Eligible("held-backoff:1", time.Now()) {
+		t.Fatal("setup: the failed key should be backing off")
+	}
+	resetTrimHeld()
+	setTrimHeld("held-backoff:1", true)
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with only a backing-off proxy held must not trigger reload: seq %d -> %d", before, after)
+	}
+	resetTrimHeld()
+
+	// Cap cleared: held marks are not a reason to relaunch the dropped proxy.
+	setTrimHeld("held:1", true)
+	if err := writeTrimTarget(0); err != nil {
+		t.Fatal(err)
+	}
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with no cap must not trigger reload: seq %d -> %d", before, after)
+	}
+
+	// Cap active but nothing held.
+	if err := writeTrimTarget(2); err != nil {
+		t.Fatal(err)
+	}
+	resetTrimHeld()
+	before, _ = readReloadSeq(path)
+	triggerReloadAfterDrop("dropped:1")
+	if after, _ := readReloadSeq(path); after != before {
+		t.Fatalf("a drop with no proxy held must not trigger reload: seq %d -> %d", before, after)
+	}
+}
+
 // waitForDrainToFinish polls until addr is no longer in r.drainingProxies,
 // failing the test if it does not clear in time. Callers should shrink
 // drainPollInterval with withFastDrainPoll first so this is fast, not

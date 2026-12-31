@@ -245,7 +245,7 @@ func NewDirectClientStrategy(ctx context.Context, settings *ClientStrategySettin
 		base := direct.ConnectSettings
 		base.DialContextSettings = nil
 		inner := func(ctx context.Context, network string, addr string) (net.Conn, error) {
-			return base.NetDialer().DialContext(ctx, network, addr)
+			return PlatformDialContext(base.NetDialer().DialContext)(ctx, network, addr)
 		}
 		var packetConnFactory func(context.Context) (net.PacketConn, error)
 		if injected := direct.ConnectSettings.DialContextSettings; injected != nil {
@@ -1063,7 +1063,7 @@ func (self *ClientStrategy) resolveControlUDPAddrs(ctx context.Context, address 
 				}
 			}
 		}
-		resolved, err := resolver.LookupIPAddr(ctx, host)
+		resolved, err := lookupIPAddrGuarded(ctx, resolver, host)
 		if err != nil {
 			return nil, err
 		}

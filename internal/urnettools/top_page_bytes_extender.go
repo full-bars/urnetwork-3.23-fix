@@ -262,6 +262,12 @@ func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) int {
 	if y+1 < h {
 		box.Put(tui.Truncate(fmt.Sprintf("all ports: in %s  out %s", tui.Bytes(float64(all.in)), tui.Bytes(float64(all.out))), w, th.ASCII), 0, y+1, th.Dim)
 		y += 2
+		// Everything the extender moved. The bars above are the client side of the
+		// relayed traffic only.
+		if line := extenderServiceLine(r, lifetime); line != "" && y < h {
+			box.Put(tui.Truncate(line, w, th.ASCII), 0, y, tui.Style{})
+			y++
+		}
 	}
 	return y
 }

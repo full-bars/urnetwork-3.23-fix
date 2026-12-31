@@ -173,6 +173,8 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 		}
 		carriers = append(carriers, c)
 	}
+	// everything the extender moved, its own services included
+	services := extenderServiceRows(r.ServiceBytes, down, up)
 	for i, c := range carriers {
 		rows = append(rows, topExtenderRow{strings.ReplaceAll(c.Carrier, "-", ""),
 			down + tui.Bytes(float64(c.IngressBytes)) + " " + up + tui.Bytes(float64(c.EgressBytes)), topInfo})
@@ -181,8 +183,8 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 			continue
 		}
 		// The pair is optional: it is drawn only while the rows left still hold
-		// one row for every carrier after this one.
-		if 0 <= maxRows && len(rows)+2+len(carriers)-i-1 > maxRows {
+		// one row for every carrier after this one and the total rows.
+		if 0 <= maxRows && len(rows)+2+len(carriers)-i-1+len(services) > maxRows {
 			continue
 		}
 		rows = append(rows, topExtenderRow{"  ipv4",
@@ -194,6 +196,7 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 				down + tui.Bytes(float64(in)) + " " + up + tui.Bytes(float64(out)) + " family unknown", topInfo})
 		}
 	}
+	rows = append(rows, services...)
 	rows = append(rows, topExtenderRow{"served", extenderServedText(r.Served), topInfo})
 	return rows
 }

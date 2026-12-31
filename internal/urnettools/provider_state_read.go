@@ -39,6 +39,9 @@ func readStoredControlValue(p Provider, key string) (string, bool, error) {
 		}
 		return "", false, fmt.Errorf("read %s: %w", providerStateFile, err)
 	}
+	if key == "connection_region" && len(data) == 0 {
+		return "", false, fmt.Errorf("invalid provider state")
+	}
 	if len(data) == 0 {
 		return "", false, nil
 	}
@@ -47,15 +50,21 @@ func readStoredControlValue(p Provider, key string) (string, bool, error) {
 		Values  map[string]string `json:"values"`
 	}
 	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Version > 0 {
+		if key == "connection_region" && envelope.Values == nil {
+			return "", false, fmt.Errorf("missing settings map")
+		}
 		v, ok := envelope.Values[key]
-		return v, ok && v != "", nil
+		return v, ok && (v != "" || key == "connection_region"), nil
 	}
 	var flat map[string]string
 	if err := json.Unmarshal(data, &flat); err != nil {
 		return "", false, fmt.Errorf("parse %s: %w", providerStateFile, err)
 	}
+	if key == "connection_region" && flat == nil {
+		return "", false, fmt.Errorf("invalid settings map")
+	}
 	v, ok := flat[key]
-	return v, ok && v != "", nil
+	return v, ok && (v != "" || key == "connection_region"), nil
 }
 
 // readProviderFile returns the bytes of one file in p's state directory.

@@ -262,6 +262,10 @@ func previewViaControlSocket(count int) (string, error) {
 // the worst-first ranking holds back to bring len(keys) down to cap. A cap <= 0
 // or >= len(keys) holds nothing.
 func startupTrimHeldKeys(keys []string, cap int, state map[string]ProxyEntry, gradeFor func(string) (float64, bool), earnings func(string) float64) map[string]bool {
+	return startupTrimHeldKeysWithDropped(keys, cap, state, gradeFor, earnings, proxySlowRetryDropped)
+}
+
+func startupTrimHeldKeysWithDropped(keys []string, cap int, state map[string]ProxyEntry, gradeFor func(string) (float64, bool), earnings func(string) float64, dropped func(string) bool) map[string]bool {
 	if cap <= 0 || len(keys) <= cap {
 		return nil
 	}
@@ -278,7 +282,7 @@ func startupTrimHeldKeys(keys []string, cap int, state map[string]ProxyEntry, gr
 		}
 	}
 	heldSet := make(map[string]bool, len(keys)-cap)
-	for _, k := range selectWorstRunningProxies(state, gradeFor, traffic, keys, len(keys)-cap) {
+	for _, k := range selectWorstRunningProxiesWithDropped(state, gradeFor, traffic, keys, len(keys)-cap, dropped) {
 		heldSet[k] = true
 	}
 	return heldSet
@@ -423,10 +427,20 @@ func healthRank(health string) int {
 // trimRank captures the sort key for a running proxy: shed the A-F-worst first.
 type trimRank struct {
 	addr    string
+	dropped bool // slow-retry dropped: always below every other proxy
 	health  int
 	grade   float64 // -1 = never graded (shed before any graded proxy)
 	traffic uint64
 	caps    int // 0 to 2: one point for a confirmed UDP relay, one for confirmed IPv6
+}
+
+// proxySlowRetryDropped reports whether key is currently in the slow-retry
+// dropped state, which the trim cap ranks below every other proxy.
+func proxySlowRetryDropped(key string) bool {
+	if globalProxySlowRetryState == nil {
+		return false
+	}
+	return globalProxySlowRetryState.WasDropped(key)
 }
 
 // trimCapabilityScore is a seam for the tie-break that keeps UDP-capable and dual-stack
@@ -480,21 +494,33 @@ func effectiveTrimScore(grade float64) float64 {
 // returns the worst `n` to shed.
 //
 // Eviction Hierarchy:
-//  1. Unhealthy/Dead First: Dead, inactive, and offline proxies always shed first.
-//  2. Earning Protection: Proxies with active billable traffic (traffic > 0) are
+//  1. Slow-retry dropped proxies always shed first, ahead of every other proxy.
+//  2. Unhealthy/Dead First: Dead, inactive, and offline proxies always shed first.
+//  3. Earning Protection: Proxies with active billable traffic (traffic > 0) are
 //     protected against idle proxies (traffic == 0). An active earner is never
 //     shed while idle proxies remain.
-//  3. Idle Proxies (traffic == 0): F-tier (proven failing, score < 0.6) sheds first
+//  4. Idle Proxies (traffic == 0): F-tier (proven failing, score < 0.6) sheds first
 //     -> Ungraded / Probationary (0.595) -> D-tier (0.6) -> C -> B -> A.
-//  4. Active Earners (traffic > 0): Smaller traffic earners shed before larger
+//  5. Active Earners (traffic > 0): Smaller traffic earners shed before larger
 //     earners (preserving high revenue streams), with grade as secondary tiebreak.
-//  5. Any remaining tie: a proxy without a confirmed UDP relay or IPv6 path sheds
+//  6. Any remaining tie: a proxy without a confirmed UDP relay or IPv6 path sheds
 //     before one that has either, and one with both is the last to go.
 func selectWorstRunningProxies(state map[string]ProxyEntry, gradeFor func(addr string) (float64, bool), traffic map[string]uint64, running []string, n int) []string {
+	return selectWorstRunningProxiesWithDropped(state, gradeFor, traffic, running, n, proxySlowRetryDropped)
+}
+
+func selectWorstRunningProxiesWithDropped(state map[string]ProxyEntry, gradeFor func(addr string) (float64, bool), traffic map[string]uint64, running []string, n int, dropped func(string) bool) []string {
 	var cands []trimRank
 	for _, addr := range running {
 		e := state[addr]
-		rank := trimRank{addr: addr, health: healthRank(e.Health), grade: -1, traffic: traffic[addr], caps: trimCapabilityScore(addr)}
+		rank := trimRank{
+			addr:    addr,
+			dropped: dropped != nil && dropped(addr),
+			health:  healthRank(e.Health),
+			grade:   -1,
+			traffic: traffic[addr],
+			caps:    trimCapabilityScore(addr),
+		}
 		if gradeFor != nil {
 			if score, graded := gradeFor(addr); graded {
 				rank.grade = score
@@ -505,6 +531,12 @@ func selectWorstRunningProxies(state map[string]ProxyEntry, gradeFor func(addr s
 		cands = append(cands, rank)
 	}
 	slices.SortFunc(cands, func(a, b trimRank) int {
+		if a.dropped != b.dropped {
+			if a.dropped {
+				return -1
+			}
+			return 1
+		}
 		if a.health != b.health {
 			return a.health - b.health
 		}
@@ -653,6 +685,38 @@ func triggerProxyReload() {
 		if err := writeReloadTrigger(reloadPath); err != nil {
 			tlog("[proxy][trim] warn: reload trigger write failed: %v\n", err)
 		}
+	}
+}
+
+// triggerReloadAfterDrop signals a reload when a runtime drop frees a cap slot
+// that a held proxy can take. It does nothing without an active cap or with no
+// other proxy held back, so a dropped proxy under no cap keeps its existing
+// slow-retry pacing instead of relaunching in a loop.
+func triggerReloadAfterDrop(failedKey string) {
+	cap, _, err := effectiveTrimCapSource()
+	if err != nil || cap <= 0 {
+		return
+	}
+	// Signal only for a held proxy that a reload would really launch now. A held
+	// proxy that is itself dropped, or still backing off, would let the reload
+	// pick the failed one again, and its next drop would signal again for ever.
+	now := time.Now()
+	waiting := false
+	for key := range trimHeldSnapshot() {
+		if key != failedKey && !proxySlowRetryDropped(key) && globalProxyFailureHistory.Eligible(key, now) {
+			waiting = true
+			break
+		}
+	}
+	if !waiting {
+		return
+	}
+	reloadPath, err := proxyReloadPath()
+	if err != nil {
+		return
+	}
+	if err := writeReloadTrigger(reloadPath); err != nil {
+		tlog("[proxy] warn: failed to signal proxy reload after drop (write .reload): %v\n", err)
 	}
 }
 

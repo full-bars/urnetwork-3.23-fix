@@ -1040,6 +1040,12 @@ func main() {
 	// Every command that dials the platform presents the hello the setting
 	// names, not only provide(): auth, claim and wallet run before it.
 	initTlsHelloForCommand()
+	daemon, _ := opts.Bool("claim-daemon")
+	daemonV2, _ := opts.Bool("claim-daemon-v2")
+	if daemon || daemonV2 {
+		// a daemon has no control socket, so it follows the stored setting
+		useStoredConnectionRegion()
+	}
 
 	// Support auth code via environment variable for Docker/dash-prefixed tokens.
 	// An explicit CLI positional argument takes precedence over the env var.
@@ -1200,9 +1206,10 @@ func auth(opts docopt.Opts) {
 	ctx, cancel := context.WithCancel(event.Ctx())
 	defer cancel()
 
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 
-	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
+	apiCtx, lookupFailed := connect.WithPlatformLookupReport(ctx)
+	api := connect.NewBringYourApi(apiCtx, clientStrategy, apiUrl)
 
 	var byJwt string
 	if userAuth, err := opts.String("--user_auth"); err == nil {
@@ -1235,6 +1242,7 @@ func auth(opts docopt.Opts) {
 		}
 
 		if loginResult.Error != nil {
+			printAuthSteps(os.Stderr, loginResult.Error, lookupFailed())
 			shmLogFatal(11, "authentication request failed: %v", loginResult.Error)
 		}
 		if loginResult.Result.Error != nil {
@@ -1286,6 +1294,7 @@ func auth(opts docopt.Opts) {
 		}
 
 		if authCodeLoginResult.Error != nil {
+			printAuthSteps(os.Stderr, authCodeLoginResult.Error, lookupFailed())
 			shmLogFatal(14, "authentication code request failed: %v", authCodeLoginResult.Error)
 		}
 		if authCodeLoginResult.Result.Error != nil {
@@ -2838,7 +2847,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 // endpoint — every call minted a new throwaway client_id + device row and
 // silently corrupted the on-disk token from network JWT to client JWT.
 func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
-	clientStrategy, err := newProviderClientStrategyWithDefaults(ctx)
+	clientStrategy, err := newProviderDirectPlatformStrategy(ctx, apiUrl)
 	if err != nil {
 		return "", err
 	}
@@ -2849,7 +2858,7 @@ func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
 		newJwt, fallback, err := networkRefreshJWT(ctx, clientStrategy, apiUrl, byJwt)
 		if err == nil {
 			tlog("🔑 [jwt] refresh → network-refresh ok: network JWT received (%d chars)\n", len(newJwt))
-			if err := verifyRefreshedJWT(ctx, apiUrl, newJwt, "network-refresh"); err != nil {
+			if err := verifyRefreshedJWT(ctx, clientStrategy, apiUrl, newJwt, "network-refresh"); err != nil {
 				return "", err
 			}
 			return newJwt, nil
@@ -2927,7 +2936,7 @@ func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
 
 	tlog("🔑 [jwt] refresh → step 2/3 ok: network JWT received (%d chars)\n", len(newJwt))
 
-	if err := verifyRefreshedJWT(ctx, apiUrl, newJwt, "step 3/3"); err != nil {
+	if err := verifyRefreshedJWT(ctx, clientStrategy, apiUrl, newJwt, "step 3/3"); err != nil {
 		return "", err
 	}
 
@@ -2938,15 +2947,28 @@ func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
 // lightweight read-only endpoint before the caller writes it to disk, so a
 // dead token never replaces a working one. label keeps the legacy path's
 // "step 3/3" log lines and names the network-refresh path in its own.
-func verifyRefreshedJWT(ctx context.Context, apiUrl, byJwt, label string) error {
+func verifyRefreshedJWT(ctx context.Context, clientStrategy *connect.ClientStrategy, apiUrl, byJwt, label string) error {
 	tlog("🔑 [jwt] refresh → %s: verifying new token against %s/transfer/stats...\n", label, apiUrl)
 
+	// Keep the original verification contract unless recovery was granted.
+	if globalConnectionRecovery.Enabled() {
+		verifyCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		if _, err := connect.HttpGetWithStrategyRaw(verifyCtx, clientStrategy, apiUrl+"/transfer/stats", byJwt); err != nil {
+			return fmt.Errorf("fresh token failed verification: %w", err)
+		}
+		return nil
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", apiUrl+"/transfer/stats", nil)
 	if err != nil {
 		return fmt.Errorf("could not build verification request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+byJwt)
 	verifyClient := &http.Client{Timeout: 30 * time.Second}
+	if connect.IngressCountryCode() != "" {
+		verifyClient = platformHTTPClient(apiUrl)
+		defer verifyClient.CloseIdleConnections()
+	}
 	resp, err := verifyClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("fresh token failed verification: %w", err)
@@ -3495,6 +3517,8 @@ func provide(opts docopt.Opts) {
 	var candidateAckErr error
 	if ipcFile, isChild := getHotSwapChildIPC(); isChild {
 		isHotSwapCandidate = true
+		// the parent owns the settings until the takeover
+		applyConnectionPolicy(globalControlState, true)
 		metricsHandoffPending.Store(true)
 		hotSwapIPC = ipcFile
 		defer hotSwapIPC.Close()
@@ -3583,10 +3607,12 @@ func provide(opts docopt.Opts) {
 	// live without a restart. The provider is the only writer of
 	// provider_state.json; a load failure here just means we start with no
 	// socket-set overrides (every resolve* function falls back to its legacy
-	// file / startup default), not a fatal error.
+	// file / startup default), not a fatal error. The connection region is the
+	// exception: an unreadable one must not become "off" (readConnectionDoubt).
 	finishControl := bannerPhase("Control state")
-	if loaded, err := loadControlState(); err != nil {
-		tlog("[control] failed to load provider_state.json, starting with no socket-set overrides: %s\n", err)
+	loaded, loadErr := loadControlState()
+	if loadErr != nil {
+		tlog("[control] failed to load provider_state.json, starting with no socket-set overrides: %s\n", loadErr)
 		finishControl("loaded (no overrides)", "⚠")
 	} else {
 		globalControlState = loaded
@@ -3597,8 +3623,8 @@ func provide(opts docopt.Opts) {
 	// socket for new commands. This must run in the normal startup path —
 	// not just the HotSwap candidate path (see merge in hotswap branch).
 	queueMergedAt := time.Now()
-	mergePendingOverridesAtStartup(globalControlState)
-	applyPersistedRuntimeTuning(globalControlState)
+	prepareStartupOverrides(globalControlState, loadErr, isHotSwapCandidate)
+	applyStartupSettings(globalControlState, isHotSwapCandidate)
 	initPersistentErrors()
 	// Restore the cumulative /metrics counters (traffic, transports,
 	// contracts, errors) before anything can serve a scrape, so the first
@@ -3631,6 +3657,7 @@ func provide(opts docopt.Opts) {
 			return err
 		}
 		cleanupControlSocket = cleanup
+		globalControlState.setHandoff(false)
 		return nil
 	})
 	defer setReopenHook(nil)
@@ -3660,6 +3687,7 @@ func provide(opts docopt.Opts) {
 			// out so a later graceful exit cannot clean up again and delete
 			// the successor's freshly bound socket.
 			setQuiesceHook(func() {
+				globalControlState.setHandoff(true)
 				if cleanupControlSocket != nil {
 					cleanupControlSocket()
 					cleanupControlSocket = nil
@@ -3748,14 +3776,14 @@ func provide(opts docopt.Opts) {
 				fmt.Printf("subnet wallet not set: %s\n", err)
 				fmt.Printf("continuing to provide.\n")
 			} else {
-				walletClientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+				walletClientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 				if err := snSetWalletSigned(ctx, walletClientStrategy, apiUrl, coldkeySs58, walletProof); err != nil {
 					fmt.Printf("subnet wallet not set: %s\n", err)
 					fmt.Printf("continuing to provide. Retry with: provider wallet set <coldkey_ss58> --legacy-network-wallet\n")
 				}
 			}
 		} else {
-			walletClientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+			walletClientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 			if err := snSetWalletSigned(ctx, walletClientStrategy, apiUrl, coldkeySs58, walletProof); err != nil {
 				fmt.Printf("subnet wallet not set: %s\n", err)
 				fmt.Printf("continuing to provide. Retry with: provider wallet set <coldkey_ss58> followed by the same proof flags\n")
@@ -3834,11 +3862,21 @@ func provide(opts docopt.Opts) {
 	}
 
 	provideWithProxy := func(proxyCtx context.Context, proxySettings *connect.ProxySettings, isNative bool, isURLSourced bool) {
+		var trafficReady atomic.Pointer[func() bool]
 		if proxySettings == nil {
 			proxyCtx = withProxyLaunchGen(proxyCtx, beginProxyLaunch("direct"))
+			authWatch, stopWatch := context.WithCancel(proxyCtx)
+			watched := make(chan struct{})
+			go func() {
+				defer close(watched)
+				globalOfflineNotice.watch(authWatch, func() bool { check := trafficReady.Load(); return check != nil && (*check)() })
+			}()
+			defer func() { stopWatch(); <-watched }()
 		}
 		clientStrategySettings := providerClientStrategySettings(apiUrl)
 		clientStrategySettings.ProxySettings = proxySettings
+		// Share pools and probes. Transport races exclude directory dialers.
+		clientStrategySettings.SetExtenderFallback(globalConnectionRecovery)
 		// the slot's udp: its proxy's relay while the proxy carries udp, and
 		// tcp only when it does not (proxy_slot_udp.go). It exists only for a
 		// proxied slot, so the direct slot keeps its own sockets and the
@@ -4092,7 +4130,12 @@ func provide(opts docopt.Opts) {
 					}
 					identityKey := jwtStoreKey(proxySettings)
 					attemptStart := time.Now()
-					byClientJwt, clientId, reused, err = provideAuth(proxyCtx, clientStrategy, apiUrl, opts, nodeName, identityKey)
+					authCtx := proxyCtx
+					var lookupFailed func() bool
+					if proxySettings == nil {
+						authCtx, lookupFailed = connect.WithPlatformLookupReport(proxyCtx)
+					}
+					byClientJwt, clientId, reused, err = provideAuth(authCtx, clientStrategy, apiUrl, opts, nodeName, identityKey)
 					attemptDuration = time.Since(attemptStart)
 					attemptErr = err
 					release()
@@ -4138,6 +4181,11 @@ func provide(opts docopt.Opts) {
 						// it to the shared limiter even when the attempt was
 						// cut short by the connect deadline.
 						globalAuthRateLimiter.ReportResult(err)
+						if err != nil && proxyCtx.Err() == nil {
+							globalOfflineNotice.failedAttempt(lookupFailed())
+						} else if err == nil {
+							globalOfflineNotice.signedIn()
+						}
 					}
 					if err == nil {
 						if reused {
@@ -4423,6 +4471,10 @@ func provide(opts docopt.Opts) {
 							// relaunch this proxy if the operator refreshes
 							// the proxy list.
 							deleteProxyCancelIfCurrent(&proxyCancelMu, proxyCancelMap, proxyCtx, proxySettings.Key())
+							// If the cap is holding another proxy back, let it
+							// take the slot this drop freed; otherwise leave the
+							// drop's pace alone (no immediate relaunch loop).
+							triggerReloadAfterDrop(proxySettings.Key())
 							return "", connect.Id{}, false, fmt.Errorf("proxy dropped after %s of continuous failure — %s", formatDuration(dropAge), cause)
 						}
 						// The 24h daily gate only applies after the first 3
@@ -4635,28 +4687,6 @@ func provide(opts docopt.Opts) {
 					// pending_overrides.json, which the merge below consumes.
 					waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)
 
-					// Reload persisted control state now, not the snapshot loaded at
-					// candidate spawn time: the parent still owned provider_state.json
-					// and could accept `urnet-tools set` (and its own control socket)
-					// for the whole pre-flight+drain window. A command that landed
-					// there after this candidate started but before it reaches this
-					// point would otherwise be silently dropped — the promoted
-					// candidate would bind its own socket on the stale snapshot.
-					if reloaded, err := loadControlState(); err != nil {
-						tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", err)
-					} else {
-						// Adopt the reloaded values in place rather than
-						// reassigning globalControlState itself: other proxy
-						// goroutines call globalControlState.get(...) (e.g.
-						// hotRestartEnabled) concurrently with this takeover, and
-						// swapping the pointer out from under them is an
-						// unsynchronized race distinct from anything s.mu
-						// protects.
-						globalControlState.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
-					}
-					mergePendingOverridesAtStartup(globalControlState)
-					applyPersistedRuntimeTuning(globalControlState)
-
 					// The parent flushed its final audit entries before the
 					// takeover message; this ring was loaded at spawn time and
 					// predates that write, so pull them in now. Without this the
@@ -4670,31 +4700,28 @@ func provide(opts docopt.Opts) {
 						reconcileAuditRingAfterHandoff(ctx, HotSwapDrainTimeout+auditReconcileGrace)
 					})
 
-					startMetricsAfterTakeover(globalControlState)
+					// Only a successful bind lets us consume the parent's queue.
+					cleanup, bindErr := startTakeoverControl(ctx, globalControlState, !candidateAckFailed, startMetricsAfterTakeover)
 					// The candidate restored the counter store at spawn time, before
 					// the parent's final flush. Catch up to it and only now become
 					// the store's writer.
 					startMetricsCountersAfterTakeover(ctx)
 
-					// Bind control socket now that the parent yielded its listener.
-					// The helper merges the queue again after the bind with socket
-					// mutations held back, so a command queued while the parent
-					// still held the socket cannot be overwritten by an older op.
-					if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
+					if err := bindErr; err != nil {
 						tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
 						connect.RecordError(connect.ErrorControl, "control socket failed to start on takeover")
+						if connectionRecoveryValue(globalControlState) == "on" {
+							tlog("⚠️ [control] connection_recovery stays off until a restart, because it could not be turned off without the control socket.\n")
+						}
 						// Do not carry the parent's socket closer into the hotswap
 						// commit point: this process never bound that socket.
 						setQuiesceHook(nil)
 					} else {
 						cleanupControlSocket = cleanup
-						// Takeover is complete and this process owns the
-						// socket: stamp it so the version reply proves the
-						// handoff to update verification.
-						markHotSwapTakeover()
 						// Same nil-out wrapper as the parent path: quiesce once,
 						// then this process's socket is no longer ours to remove.
 						setQuiesceHook(func() {
+							globalControlState.setHandoff(true)
 							if cleanupControlSocket != nil {
 								cleanupControlSocket()
 								cleanupControlSocket = nil
@@ -4857,6 +4884,14 @@ func provide(opts docopt.Opts) {
 				})
 				defer unregCloser()
 				defer closeIdentityTransport(platformTransport)
+				if proxySettings == nil {
+					clientLimit := platformSettings.ClientLimitBackoff
+					ready := func() bool {
+						return platformTransport.IsConnected() || clientLimit != nil && clientLimit.Status().Exceeded
+					}
+					trafficReady.Store(&ready)
+					defer trafficReady.Store(nil)
+				}
 				if familyGroup != nil {
 					familyGroupLive.Store(familyGroup)
 					defer familyGroupLive.CompareAndSwap(familyGroup, nil)
@@ -5188,6 +5223,12 @@ func provide(opts docopt.Opts) {
 	}
 	globalProxyEarningsStore.adoptLegacy(allProxySettings)
 
+	// Load persisted slow-retry state before the trim cap ranks the startup
+	// pool, so a previously dropped proxy is held below every other proxy.
+	// A restart must not reset the 14-day drop clock either.
+	globalProxySlowRetryState = LoadProxySlowRetryState()
+	globalProxySlowRetryState.adoptLegacy(allProxySettings)
+
 	// Prioritize proxies by warmth (cached client JWTs) and source provenance.
 	// Hot proxies with valid unexpired JWTs dial with a tight 25ms stagger,
 	// renewable proxies at 50ms, and cold proxies at 150ms (or 500ms for URL).
@@ -5345,11 +5386,6 @@ func provide(opts docopt.Opts) {
 	// via deferred cleanup.
 	_, closeDohCache := initPersistentDohCache(ctx)
 	defer closeDohCache()
-
-	// Load persisted slow-retry state so that a restart does not reset
-	// the 14-day drop clock for proxies that were already failing.
-	globalProxySlowRetryState = LoadProxySlowRetryState()
-	globalProxySlowRetryState.adoptLegacy(allProxySettings)
 
 	// Publish the denominator for systemd STATUS= now that the proxy list is
 	// final (post prune/rebuild above).
@@ -6442,7 +6478,7 @@ func isRenewalTransient(err error) bool {
 // via its proxy, and would correlate the whole fleet to one host IP.
 func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.Id, description string, clientStrategy *connect.ClientStrategy) (string, error) {
 	if clientStrategy == nil {
-		clientStrategy = connect.NewClientStrategyWithDefaults(ctx)
+		clientStrategy = newProviderPlatformStrategy(ctx, apiUrl)
 	}
 	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
 	api.SetByJwt(byJwt)

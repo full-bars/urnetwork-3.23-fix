@@ -17,6 +17,14 @@ func defaultClaimReadStrategySettings() *connect.ClientStrategySettings {
 	return connect.DefaultClientStrategySettings()
 }
 
+// The claim read settings with the api's names for a connection region.
+func claimReadStrategySettings(apiUrl string) *connect.ClientStrategySettings {
+	settings := defaultClaimReadStrategySettings()
+	settings.SetPlatformNames(apiUrl)
+	settings.SetExtenderFallback(globalConnectionRecovery)
+	return settings
+}
+
 // Capture the selected epoch before retry. Reconstruct only the GET arguments;
 // no queue mutation, proof decision, signing or transaction send enters the loop.
 func readClaimPoolWithRetry(ctx context.Context, api claimAPI, epoch int64, hooks claimReadRetryHooks) (*connect.SnPoolClaimResult, error) {

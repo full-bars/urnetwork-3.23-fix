@@ -48,6 +48,10 @@ type NodeSnapshot struct {
 	// IdleHint says why the node is idle. Set only when State is idle.
 	IdleHint string `json:"idle_hint,omitempty"`
 
+	// Offline is set while the direct connection has been down long enough to
+	// tell the operator: what failed and what to try.
+	Offline *OfflineReport `json:"offline,omitempty"`
+
 	// Traffic carries the byte totals and the total-traffic rate that sit next
 	// to the billable Rate. The provider always sets it; it is a pointer so a
 	// snapshot from a provider that predates it (and the fixtures that stand
@@ -1389,6 +1393,7 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 	if c.src.startup != nil {
 		in.startup = c.src.startup()
 	}
+	snap.Offline = globalOfflineNotice.report()
 	snap.Traffic = traffic
 	snap.Actions = operatorFeed.recent(operatorFeedSnapshot)
 	if c.src.uniqueClients != nil {

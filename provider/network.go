@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/docopt/docopt-go"
+	"github.com/urnetwork/connect"
 )
 
 // networkConfig is the on-disk shape of ~/.urnetwork/network.json.
@@ -137,7 +138,9 @@ func resetNetworkConfig() error {
 
 // resolveApiUrl implements the 3-tier precedence for the API URL:
 // --api_url flag > saved network config > DefaultApiUrl.
-func resolveApiUrl(opts docopt.Opts) (string, error) {
+func resolveApiUrl(opts docopt.Opts) (apiUrl string, returnErr error) {
+	// with a connection region its names are asked over encrypted DNS only
+	defer func() { connect.ProtectPlatformNames(apiUrl) }()
 	if apiUrl, err := opts.String("--api_url"); err == nil {
 		return apiUrl, nil
 	}
@@ -153,7 +156,9 @@ func resolveApiUrl(opts docopt.Opts) (string, error) {
 
 // resolveConnectUrl implements the 3-tier precedence for the connect
 // URL: --connect_url flag > saved network config > DefaultConnectUrl.
-func resolveConnectUrl(opts docopt.Opts) (string, error) {
+func resolveConnectUrl(opts docopt.Opts) (connectUrl string, returnErr error) {
+	// the connect url can be on another domain than the api url
+	defer func() { connect.ProtectPlatformNames(connectUrl) }()
 	if connectUrl, err := opts.String("--connect_url"); err == nil {
 		return connectUrl, nil
 	}
@@ -182,6 +187,7 @@ func apiProbeHostPort(apiUrl string) (string, uint16) {
 	if err != nil || u.Hostname() == "" {
 		return defaultAPIHost, uint16(defaultAPIPort)
 	}
+	connect.ProtectPlatformNames(apiUrl)
 	apiProbeHost := u.Hostname()
 	apiProbePort := uint16(defaultAPIPort)
 	if p := u.Port(); p != "" {

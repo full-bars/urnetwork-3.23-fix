@@ -132,6 +132,10 @@ func DefaultExtenderSettings() *ExtenderSettings {
 		ExtenderCamouflageSpliceMaxCount:     256,
 		ExtenderCamouflageSpliceMaxPerTarget: 32,
 
+		ExtenderCamouflageSpliceMaxPerTargetPerHour: 240,
+		ExtenderCamouflageSpliceMaxClientByteCount:  32 * 1024,
+		ExtenderCamouflageSpliceMaxDuration:         2 * time.Minute,
+
 		Measurement: DefaultExtenderLagSettings(),
 	}
 }
@@ -379,15 +383,23 @@ type ExtenderSettings struct {
 	ExtenderCamouflageHelloMaxByteCount int
 	// The total concurrent splices and the per-target concurrent splices (P3),
 	// so no one borrowed site is hammered. A splice over either bound is refused
-	// and the connection is terminated instead. <= 0 disables each.
+	// and the connection ends without an answer. <= 0 disables each.
 	ExtenderCamouflageSpliceMaxCount     int
 	ExtenderCamouflageSpliceMaxPerTarget int
+	// What one extender may cost one borrowed site beyond that (P3): the splices
+	// it begins to the site in an hour, the bytes one visitor can send the site
+	// through it (its hello included), and how long one splice lasts. The site's
+	// answers keep the ProxyMaxResponseByteCount bound. A hello over the hourly
+	// bound ends like one over the bounds above. <= 0 disables each.
+	ExtenderCamouflageSpliceMaxPerTargetPerHour int
+	ExtenderCamouflageSpliceMaxClientByteCount  int64
+	ExtenderCamouflageSpliceMaxDuration         time.Duration
 	// The borrowed names this extender has verified and will splice to (P5),
 	// the verified subset of the bundled borrow list. Empty leaves the splice
-	// with no target, so an unauthenticated hello in splice mode degrades to
-	// the A5 reverse proxy. Copied at construction. A role leaves this empty
-	// and its ExtenderCamouflageRole feeds the running server instead, at start
-	// and every revalidation interval.
+	// with no target, so an unauthenticated hello in splice mode ends without an
+	// answer. Copied at construction. A role leaves this empty and its
+	// ExtenderCamouflageRole feeds the running server instead, at start and every
+	// revalidation interval.
 	CamouflageBorrowNames []string
 	// CamouflageSpliceDialContext, when set, opens the tcp connection to a
 	// borrowed site for the splice (P3), its address the borrowed name and port
@@ -547,6 +559,9 @@ type ExtenderServer struct {
 	// on the periodic sample rather than per byte.
 	carrierRate extenderCarrierRate
 
+	// every byte the extender moves, by service (extender_byte_count.go)
+	byteCounts extenderByteCounts
+
 	// what the role is actually used for, by service and by refusal reason
 	usage extenderUsage
 
@@ -572,9 +587,9 @@ type ExtenderServer struct {
 	camouflageSpliceDialFailedCount atomic.Int64
 	camouflageBorrowVerifyFailCount atomic.Int64
 	// the degraded-state tell of §3.3: splice is on but no borrowed target was
-	// reachable, so the hello was terminated and shown the old self-signed
-	// probe response. Counted apart from the Phase-A terminate above, since
-	// that one is the intended posture and this one is exposure.
+	// reachable, so the connection ended without an answer. Counted apart from
+	// the Phase-A terminate above, since that one is the intended posture and
+	// this one shows a prober no site.
 	camouflageSpliceFallbackTerminatedCount atomic.Int64
 
 	// the runtime splice posture (EXTENDER-UPDATE2 §3.3): until
@@ -794,6 +809,7 @@ func NewExtenderServer(
 				if requestConn.carrier != "" {
 					carrier = requestConn.carrier
 				}
+				ctx = withExtenderClientBytes(ctx, requestConn.clientBytes)
 			}
 			return newExtenderRequestContextWithCarrier(ctx, serverName, carrier)
 		},
@@ -1460,6 +1476,10 @@ func (self *ExtenderServer) serveQuicCarrier(
 	packetConn net.PacketConn,
 ) error {
 	carrier := extenderCarrierPortLabel(connectMode, port)
+	carrierIndex, counted := extenderCarrierPortIndex(carrier)
+	if counted {
+		packetConn = self.countSocket(carrierIndex, packetConn)
+	}
 	carrierPacketConn := packetConn
 	// what ended the carrier below its quic transport, which sees only a close
 	endError := func() error { return nil }
@@ -1479,6 +1499,9 @@ func (self *ExtenderServer) serveQuicCarrier(
 		// this same socket, so a prober of udp 53 gets a working resolver (A6)
 		forwarder := newExtenderDnsForwarder(self, packetConn)
 		defer forwarder.close()
+		if counted {
+			forwarder.byteCounter = &self.byteCounts.carriers[carrierIndex][extenderByteDns]
+		}
 		ptSettings.DnsOtherHandler = forwarder.handleQuery
 		translation, err := connect.NewPacketTranslation(
 			self.ctx,
@@ -2220,10 +2243,9 @@ func (self *ExtenderServer) Stats() ExtenderStats {
 
 // The classifications the camouflage gives a peeked ClientHello (P3).
 // SpliceFallbackTerminated is the degraded tell of §3.3: splice was on but no
-// borrowed target was reachable, so the hello was terminated and shown the old
-// probe response. It is kept apart from Terminated, the Phase-A intended
-// terminate, so a deployment in the degraded state is visible and never counted
-// as camouflage coverage.
+// borrowed target was reachable, so the connection ended without an answer. It
+// is kept apart from Terminated, the Phase-A intended terminate, so a deployment
+// in the degraded state is visible and never counted as camouflage coverage.
 const (
 	ExtenderCamouflageOutcomeAuthenticated            = "authenticated"
 	ExtenderCamouflageOutcomeSpliced                  = "spliced"
@@ -2253,8 +2275,8 @@ type ExtenderCamouflageStats struct {
 	TimeWindowFailedCount int64
 	SpliceDialFailedCount int64
 	BorrowVerifyFailCount int64
-	// splice on, no borrowed target reachable: the degraded fallback terminate
-	// of §3.3, the one state that exposes the old probe response
+	// splice on, no borrowed target reachable: the degraded state of §3.3, in
+	// which a hello ends without an answer
 	SpliceFallbackTerminatedCount int64
 	// the per-borrowed-name splice load (§3.3): begins and relayed bytes since
 	// the server started, so a fleet telemetry can sum one target's load across
@@ -2372,7 +2394,7 @@ type ExtenderCamouflageStatus struct {
 	SpliceGateOpen bool
 	// borrowed names verified and available to splice to
 	VerifiedTargetCount int
-	// splice was on but a hello found no reachable target and was terminated
+	// splice was on but a hello found no reachable target and was ended
 	SpliceFallbackTerminatedCount int64
 	// splice-target dial failures
 	SpliceDialFailedCount int64
@@ -2400,8 +2422,8 @@ const (
 )
 
 // CamouflageStatus reports whether this extender provides camouflage coverage
-// now (§3.3). A deployment that has fallen back to legacy termination — splice
-// on but no reachable target — is reported degraded, never as coverage. An
+// now (§3.3). A deployment with splice on but no reachable target, which ends
+// its hellos without an answer, is reported degraded, never as coverage. An
 // enabled extender with no verified name says so in every posture: that is what
 // stands between it and coverage whatever the posture and the gate say, and a
 // role's gate is closed because of it (it publishes no key without a name).
@@ -2485,6 +2507,7 @@ func (self *ExtenderServer) HandleExtenderConnection(ctx context.Context, conn n
 	defer handleCancel()
 
 	defer conn.Close()
+	handleCtx, conn = self.countClientConn(handleCtx, conn)
 
 	if self.certificatesErr != nil {
 		self.reportError("certificates", self.certificatesErr)
@@ -2579,6 +2602,7 @@ func (self *ExtenderServer) HandleWebRtcExtenderStream(ctx context.Context, conn
 	handleCtx, handleCancel := context.WithCancel(withExtenderCarrier(ctx, connect.ExtenderCarrierWebRtc))
 	defer handleCancel()
 	defer conn.Close()
+	handleCtx, conn = self.countClientConn(handleCtx, conn)
 	// the carrier has no name and negotiates no protocol: http/1.1, the one
 	// the extender's own client speaks (A3)
 	conn.SetDeadline(time.Now().Add(self.settings.HeaderTimeout))
@@ -2620,6 +2644,7 @@ func (self *ExtenderServer) serveTerminatedConnection(
 		return
 	}
 	requestConn := newConnWithInitialBytesAndCarrier(clientConn, initialBytes, serverName, extenderContextCarrier(ctx))
+	requestConn.clientBytes = extenderContextClientBytes(ctx)
 	self.serveHttpConnection(ctx, requestConn, negotiatedProtocol)
 }
 
@@ -2681,6 +2706,8 @@ func (self *ExtenderServer) handleV1Connection(
 		self.refuseV1(ctx, "header decode", extenderFixedError("the extender header does not parse"))
 		return
 	}
+	// a v1 header is always a forward
+	extenderContextClientBytes(ctx).setService(self.byteService(connect.ExtenderServiceForward))
 
 	if !self.IsAllowedSecret(header) {
 		self.refuseV1(ctx, "header authorization", extenderFixedError("secret signature is not allowed"))
@@ -2778,7 +2805,7 @@ func (self *ExtenderServer) dialForward(
 		self.reportError(ExtenderErrorStageForwardDial, err)
 		return nil, err
 	}
-	return forwardConn, nil
+	return self.countOutboundConn(extenderByteForward, forwardConn), nil
 }
 
 // The egress of this extender: the configured seam, or the forward dialer.

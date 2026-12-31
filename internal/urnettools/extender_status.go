@@ -233,8 +233,13 @@ type ExtenderReading struct {
 	CarrierBytes    []ExtenderCarrierBytes `json:"carrier_bytes,omitempty"`
 	// CarrierBytesSinceUnixMs is when the provider's saved lifetime byte totals
 	// began, 0 when it has none.
-	CarrierBytesSinceUnixMs int64              `json:"carrier_bytes_since_unix_ms,omitempty"`
-	Discovery               *ExtenderDiscovery `json:"discovery,omitempty"`
+	CarrierBytesSinceUnixMs int64 `json:"carrier_bytes_since_unix_ms,omitempty"`
+	// ServiceBytes is everything the extender moved, by service. It is empty from
+	// a provider that does not count it. ServiceBytesSinceUnixMs is when the saved
+	// lifetime counts began, 0 when there are none.
+	ServiceBytes            []ExtenderServiceBytes `json:"service_bytes,omitempty"`
+	ServiceBytesSinceUnixMs int64                  `json:"service_bytes_since_unix_ms,omitempty"`
+	Discovery               *ExtenderDiscovery     `json:"discovery,omitempty"`
 	// PortMapping is the router port mapping of a provider that reports it
 	PortMapping *ExtenderPortMapping `json:"port_mapping,omitempty"`
 	BindRoute   string               `json:"bind_route,omitempty"`
@@ -544,6 +549,7 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 		fmt.Fprintf(w, "  Requests served:   24h %s, 7d %s, lifetime %d\n", extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable), extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable), r.Served.Lifetime)
 		formatExtenderCarrierStats(w, r.Carriers)
 		formatExtenderTraffic(w, r)
+		formatExtenderServiceBytes(w, r)
 		return
 	}
 	state := strings.ReplaceAll(r.RoleState, "_", " ")
@@ -592,6 +598,7 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 	fmt.Fprintf(w, "  Requests served:   24h %s, 7d %s, lifetime %d\n", extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable), extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable), r.Served.Lifetime)
 	formatExtenderCarrierStats(w, r.Carriers)
 	formatExtenderTraffic(w, r)
+	formatExtenderServiceBytes(w, r)
 }
 
 func formatExtenderCarrierStats(w io.Writer, carriers []ExtenderCarrierStats) {

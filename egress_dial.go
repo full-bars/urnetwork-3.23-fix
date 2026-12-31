@@ -164,7 +164,7 @@ func resolveUDPAddrWithResolver(ctx context.Context, addr string, resolver *net.
 	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
 		return &net.UDPAddr{IP: net.IP(ip.AsSlice()), Port: port, Zone: ip.Zone()}, nil
 	}
-	addrs, err := resolver.LookupIPAddr(ctx, host)
+	addrs, err := lookupIPAddrGuarded(ctx, resolver, host)
 	if err != nil {
 		return nil, err
 	}

@@ -202,6 +202,19 @@ type ClientStrategySettings struct {
 	// control connection is dialed by raw IP (ported from the upstream
 	// internal-DoH leaf; nil disables the rule).
 	InternalDohDomains []string
+	// InternalDohOnlyWithIngressCountry keeps InternalDohDomains on the host
+	// resolver until a connection region is picked (SetIngressCountryCode).
+	// With a region they resolve over DoH, with the region's servers first.
+	InternalDohOnlyWithIngressCountry bool
+	// regionOnlyDial marks a DialContextSettings that exists only for the
+	// region rule, so a plain websocket keeps its own default dial.
+	regionOnlyDial bool
+	// ExtenderFallback lets api requests go through an extender once the direct
+	// dialers fail, while the operator permits it
+	// (net_http_directory_extenders.go). Set it through SetExtenderFallback.
+	// A request then has at least ExtenderFallbackRequestTimeout.
+	ExtenderFallback               *ExtenderFallback
+	ExtenderFallbackRequestTimeout time.Duration
 
 	HelloRetryTimeout time.Duration
 
@@ -602,6 +615,7 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		alwaysUseExtendersListeners: NewCallbackList[func()](),
 	}
 	strategy.listenForNetworkChanges(ctx)
+	settings.ExtenderFallback.addStrategy(strategy)
 	return strategy
 }
 
@@ -895,10 +909,14 @@ func (self *ClientStrategy) dialerWeights() map[*clientDialer]float32 {
 	// directory normalizes over the extenders weighed here, so with no point
 	// for this client or the platform every factor is 1. The directory is an
 	// external object, read with no lock held.
-	if self.settings == nil || self.settings.ExtenderDirectory == nil {
+	if self.settings == nil {
 		return weights
 	}
-	if directory := self.settings.ExtenderDirectory; directory != nil {
+	directory := self.settings.ExtenderDirectory
+	if directory == nil {
+		directory = self.fallbackDirectory()
+	}
+	if directory != nil {
 		ips := []netip.Addr{}
 		for dialer, ip := range extenderDialerIps {
 			if _, ok := weights[dialer]; ok {
@@ -1019,7 +1037,13 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 	// 2. try dialers that previously failed in parallel blocks
 	// 3. expand the extenders and try new extenders in parallel blocks
 
-	handleCtx, handleCancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	// a platform transport never takes a directory extender
+	apiRequest := !singleRound
+	requestTimeout := self.settings.RequestTimeout
+	if apiRequest {
+		requestTimeout = self.requestTimeout()
+	}
+	handleCtx, handleCancel := context.WithTimeout(ctx, requestTimeout)
 	defer handleCancel()
 
 	start := time.Now()
@@ -1053,14 +1077,24 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 		}
 	})
 
-	out := make(chan *evalResult)
+	type parallelRunResult struct {
+		round         int
+		fromDirectory bool
+		dialer        *clientDialer
+		result        *evalResult
+	}
+	out := make(chan parallelRunResult)
 
-	run := func(dialer *clientDialer) {
+	run := func(round int, dialer *clientDialer) {
 		success := false
 		defer func() {
 			if !success {
 				select {
-				case out <- nil:
+				case out <- parallelRunResult{
+					round:         round,
+					fromDirectory: dialer.fromDirectory,
+					dialer:        dialer,
+				}:
 				case <-handleCtx.Done():
 				}
 			}
@@ -1073,15 +1107,23 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 
 		result.dialer = dialer
 		select {
-		case out <- result:
+		case out <- parallelRunResult{
+			round:         round,
+			fromDirectory: dialer.fromDirectory,
+			dialer:        dialer,
+			result:        result,
+		}:
 			success = true
 		case <-handleCtx.Done():
 			result.Close()
 		}
 	}
 
+	directCtx, directCancel := self.directPhase(handleCtx)
+	defer directCancel()
+
 	// keep trying as long as there is time left
-	for {
+	for round := 1; ; round += 1 {
 		select {
 		case <-handleCtx.Done():
 			return nil, finish()
@@ -1093,8 +1135,46 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 
 		self.collapseExtenderDialers()
 
-		// the number of runs with pending out
-		p := 0
+		// the permission can change between rounds. The direct dialers give way
+		// after their share only if there is an extender to try.
+		fallback := apiRequest && self.usesExtenderDirectory()
+		if fallback && directCtx.Err() != nil {
+			fallback = self.relayReady()
+		}
+
+		// the number of runs with pending out in this round, split so a
+		// stalled direct dialer cannot block the next round after directPhase
+		// ends, and a late failure from an earlier round cannot miscount this one
+		pendingDirect := 0
+		pendingExtender := 0
+		launch := func(dialer *clientDialer) {
+			if dialer.fromDirectory {
+				pendingExtender += 1
+			} else {
+				pendingDirect += 1
+			}
+			go HandleError(func() {
+				run(round, dialer)
+			})
+		}
+		accountMsg := func(msg parallelRunResult) (*evalResult, bool) {
+			if msg.round == round {
+				if msg.fromDirectory {
+					pendingExtender -= 1
+				} else {
+					pendingDirect -= 1
+				}
+			}
+			if msg.result != nil {
+				if msg.result.err == nil || msg.result.terminal {
+					self.log.V(2).Infof("[net][p]select: %s\n", msg.dialer.logLine(nil))
+					return msg.result, true
+				}
+				self.log.V(2).Infof("[net][p]select: %s\n", msg.dialer.logLine(msg.result.err))
+				msg.result.Close()
+			}
+			return nil, false
+		}
 
 		// CRITICAL #1 fix: compute blockSize once per iteration to prevent
 		// the value from changing between the two call sites, which could
@@ -1102,6 +1182,13 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 		blockSize := self.probes.blockSize(self.settings.ParallelBlockSize)
 
 		dialerWeights := self.dialerWeights()
+		if !apiRequest {
+			for dialer := range dialerWeights {
+				if dialer.fromDirectory {
+					delete(dialerWeights, dialer)
+				}
+			}
+		}
 
 		// Separate last-resort dialers so healthy networks do not launch them
 		// until AltWhodisLateStart passes or all non-last-resort dialers fail.
@@ -1126,17 +1213,13 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 			lateDue = nil
 		}
 		startLastResort := func() {
-			if lateStarted || len(lastResortDialers) == 0 {
+			if lateStarted || len(lastResortDialers) == 0 || (fallback && directCtx.Err() != nil) {
 				return
 			}
 			lateStarted = true
 			stopLateTimer()
 			for _, dialer := range lastResortDialers {
-				p += 1
-				d := dialer
-				go HandleError(func() {
-					run(d)
-				})
+				launch(dialer)
 			}
 		}
 		if 0 < len(lastResortDialers) {
@@ -1183,13 +1266,13 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 				default:
 				}
 
-				if len(lastResortDialers) == 0 {
+				if !fallback && len(lastResortDialers) == 0 {
 					result := eval(handleCtx, dialer)
 					noteFailed(result)
 					if result != nil {
 						if result.err == nil || result.terminal {
-							result.dialer = dialer
 							self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(nil))
+							result.dialer = dialer
 							return win(result)
 						}
 						self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(result.err))
@@ -1198,52 +1281,62 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 					continue
 				}
 
-				// Run the serial dialer beside any late-start timer / already-launched
-				// last-resort dialers so a hung serial dialer cannot block AltWhodisLateStart.
-				p += 1
-				d := dialer
-				go HandleError(func() {
-					run(d)
-				})
-				serialDone := false
-				for !serialDone {
+				if fallback && !dialer.fromDirectory && directCtx.Err() != nil {
+					continue
+				}
+				// Run the dialer beside the late-start timer and any last-resort
+				// dialers, so a hung one cannot block them. With the fallback,
+				// wait on a direct dialer only until the direct phase ends. The
+				// dial goes on and any late win is still collected.
+				launch(dialer)
+				var directDone <-chan struct{}
+				if fallback && !dialer.fromDirectory {
+					directDone = directCtx.Done()
+				}
+			serialWait:
+				for {
 					select {
 					case <-handleCtx.Done():
 						stopLateTimer()
 						return nil, finish()
 					case <-lateDue:
 						startLastResort()
-					case result := <-out:
-						p -= 1
-						if result != nil {
-							if result.err == nil || result.terminal {
-								self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
-								return win(result)
-							}
-							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
-							if result.dialer == d {
-								serialDone = true
-							}
-							result.Close()
-						} else {
-							serialDone = true
+					case <-directDone:
+						break serialWait
+					case msg := <-out:
+						if won, ok := accountMsg(msg); ok {
+							return win(won)
+						}
+						if msg.round == round && msg.dialer == dialer {
+							break serialWait
 						}
 					}
 				}
+			}
+
+			if fallback && directCtx.Err() != nil {
+				filtered := parallelDialers[:0]
+				for _, dialer := range parallelDialers {
+					if dialer.fromDirectory {
+						filtered = append(filtered, dialer)
+					}
+				}
+				parallelDialers = filtered
 			}
 
 			// note parallel dialers is in the original weighted order
 			// WeightedShuffle(parallelDialers, dialerWeights)
 			n := min(len(parallelDialers), blockSize)
-			p += n
 			for _, dialer := range parallelDialers[0:n] {
-				go HandleError(func() {
-					run(dialer)
-				})
+				launch(dialer)
 			}
-			for _, dialer := range parallelDialers[n:] {
-				d := dialer
-			waitResultA:
+		parallel:
+			for i, dialer := range parallelDialers[n:] {
+				var directDone <-chan struct{}
+				if fallback && directCtx.Err() == nil {
+					directDone = directCtx.Done()
+				}
+			parallelSlot:
 				for {
 					select {
 					case <-handleCtx.Done():
@@ -1251,37 +1344,46 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 						return nil, finish()
 					case <-lateDue:
 						startLastResort()
-					case result := <-out:
-						p -= 1
-						if result != nil {
-							if result.err == nil || result.terminal {
-								self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
-								return win(result)
+					case <-directDone:
+						for _, rest := range parallelDialers[n+i:] {
+							if rest.fromDirectory {
+								launch(rest)
 							}
-							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
-							result.Close()
 						}
-						break waitResultA
+						break parallel
+					case msg := <-out:
+						if won, ok := accountMsg(msg); ok {
+							return win(won)
+						}
+						if msg.round == round {
+							launch(dialer)
+							break parallelSlot
+						}
 					}
 				}
-				p += 1
-				go HandleError(func() {
-					run(d)
-				})
 			}
 		}
 
-		if expandedDialers, _ := self.expandExtenderDialers(); 0 < len(expandedDialers) {
+		expandedDialers := []*clientDialer{}
+		if apiRequest || !self.usesExtenderDirectory() {
+			expandedDialers, _ = self.expandExtenderDialers()
+			if !apiRequest {
+				// A live grant may have arrived between the check and expansion.
+				expandedDialers = slices.DeleteFunc(expandedDialers, func(d *clientDialer) bool { return d.fromDirectory })
+			}
+		}
+		if 0 < len(expandedDialers) {
+			p := pendingDirect + pendingExtender
 			n := min(len(expandedDialers), max(0, blockSize-p))
-			p += n
+			if fallback {
+				// they must not wait on a direct dialer for a slot
+				n = len(expandedDialers)
+			}
 			for _, dialer := range expandedDialers[0:n] {
-				go HandleError(func() {
-					run(dialer)
-				})
+				launch(dialer)
 			}
 			for _, dialer := range expandedDialers[n:] {
-				d := dialer
-			waitResultB:
+			expandedSlot:
 				for {
 					select {
 					case <-handleCtx.Done():
@@ -1289,46 +1391,41 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 						return nil, finish()
 					case <-lateDue:
 						startLastResort()
-					case result := <-out:
-						p -= 1
-						if result != nil {
-							if result.err == nil || result.terminal {
-								self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
-								return win(result)
-							}
-							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
-							result.Close()
+					case msg := <-out:
+						if won, ok := accountMsg(msg); ok {
+							return win(won)
 						}
-						break waitResultB
+						if msg.round == round {
+							launch(dialer)
+							break expandedSlot
+						}
 					}
 				}
-				p += 1
-				go HandleError(func() {
-					run(d)
-				})
 			}
 		}
 
-		if p == 0 && !lateStarted && 0 < len(lastResortDialers) {
+		if pendingDirect+pendingExtender == 0 {
 			startLastResort()
 		}
-
-		for 0 < p {
+		for pendingExtender > 0 || (pendingDirect > 0 && (!fallback || directCtx.Err() == nil)) {
+			var directDone <-chan struct{}
+			if fallback && pendingDirect > 0 && directCtx.Err() == nil {
+				directDone = directCtx.Done()
+			}
 			select {
 			case <-handleCtx.Done():
 				stopLateTimer()
 				return nil, finish()
 			case <-lateDue:
 				startLastResort()
-			case result := <-out:
-				p -= 1
-				if result != nil {
-					if result.err == nil || result.terminal {
-						return win(result)
-					}
-					result.Close()
+			case <-directDone:
+				// stop waiting on stalled direct dials; keep waiting for any
+				// extender dials still in flight this round
+			case msg := <-out:
+				if won, ok := accountMsg(msg); ok {
+					return win(won)
 				}
-				if p == 0 && !lateStarted && 0 < len(lastResortDialers) {
+				if pendingDirect+pendingExtender == 0 {
 					startLastResort()
 				}
 			}
@@ -1371,7 +1468,7 @@ func WithSinglePostAttempt(ctx context.Context) context.Context {
 
 func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult, requestTimeout time.Duration) *evalResult {
 	if requestTimeout <= 0 {
-		requestTimeout = self.settings.RequestTimeout
+		requestTimeout = self.requestTimeout()
 	}
 	handleCtx, handleCancel := context.WithTimeout(ctx, requestTimeout)
 	defer handleCancel()
@@ -1385,6 +1482,24 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 			return
 		}
 	}, handleCancel)
+
+	// A single mint must not spend its only write discovering a dead
+	// direct route. Race harmless hellos and commit to the winner once.
+	if ctx.Value(singlePostAttemptKey{}) == true && self.relayReady() {
+		winner := self.parallelEval(handleCtx, helloEval)
+		if winner == nil {
+			return nil
+		}
+		defer winner.Close()
+		if winner.err != nil || winner.dialer == nil {
+			return nil
+		}
+		return eval(handleCtx, winner.dialer)
+	}
+
+	// once per request: later passes must not give direct a new share
+	directCtx, directCancel := self.directPhase(handleCtx)
+	defer directCancel()
 
 	// keep trying as long as there is time left
 	for {
@@ -1412,11 +1527,18 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 		}
 
 		sortDialersByHealth(serialDialers)
+		healthyRelay := slices.ContainsFunc(serialDialers, func(dialer *clientDialer) bool { return dialer.fromDirectory })
 		for _, dialer := range serialDialers {
 			select {
 			case <-handleCtx.Done():
 				return nil
 			default:
+			}
+			// keep the rest of the request for the extenders, except from a
+			// direct dialer that has worked while no extender does
+			if !dialer.fromDirectory && directCtx.Err() != nil &&
+				(healthyRelay || !dialer.hasSucceeded()) && self.relayReady() {
+				continue
 			}
 
 			startDial := time.Now()
@@ -1433,7 +1555,7 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 					self.noteExtenderReached(dialer)
 					return result
 				}
-				if ctx.Value(singlePostAttemptKey{}) == true {
+				if result.terminal || ctx.Value(singlePostAttemptKey{}) == true {
 					return result
 				}
 				if ok, suppressed := shouldLogSelectErr(); ok {
@@ -1520,7 +1642,10 @@ func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Clie
 }
 
 func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, error) {
+	logical := self.relayRequest()
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
+		logical.attempted(dialer)
+		handleCtx, relayDone := self.relayContext(handleCtx, dialer)
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
@@ -1549,10 +1674,13 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 			dialer.observeConnect(establishTime)
 		}
 
-		return newEvalResultFromHttpResponse(response, err)
+		result := newEvalResultFromHttpResponse(response, err)
+		relayDone(result.err)
+		return result
 	}
 
 	result, evalErr := self.parallelEvalErr(request.Context(), eval, false)
+	logical.finish(result)
 	if result == nil {
 		self.noteBackendRequest(request.Context().Err(), nil, evalErr)
 		return nil, evalErr
@@ -1565,6 +1693,11 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 	return self.httpSerial(request, helloRequest, 0)
 }
 func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http.Request, requestTimeout time.Duration) (*httpResult, error) {
+	logical := self.relayRequest()
+	if helloRequest != nil && request.Context().Value(singlePostAttemptKey{}) == true && self.usesExtenderDirectory() {
+		helloRequest = helloRequest.Clone(helloRequest.Context())
+		helloRequest.Header.Del("Authorization")
+	}
 	// in this order:
 	// 1. try all dialers that previously worked sequentially
 	// 2. retest and expand dialers using get of the hello request.
@@ -1582,7 +1715,11 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 	}
 
+	noReplay := self.usesExtenderDirectory()
+
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
+		logical.attempted(dialer)
+		handleCtx, relayDone := self.relayContext(handleCtx, dialer)
 		httpClient := self.httpClientForDialer(dialer)
 		if requestTimeout > 0 {
 			// Isolate the activation budget from pooled requests and hello probes.
@@ -1623,12 +1760,21 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			dialer.observeConnect(establishTime)
 		}
 
-		// the result also carries a failure to read the body
+		// the result also carries a failure to read the body. With the
+		// extender fallback, once headers were flushed to the wire, a lost
+		// response is ambiguous and must not replay a state-changing request
+		// on another route
 		result := newEvalResultFromHttpResponse(response, err)
+		relayDone(result.err)
+		if result.err != nil && noReplay && timing.requestWritten() {
+			result.terminal = true
+		}
 		noteErr(handleCtx, result.err)
 		return result
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
+		logical.attempted(dialer)
+		handleCtx, relayDone := self.relayContext(handleCtx, dialer)
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
@@ -1652,11 +1798,13 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 
 		result := newEvalResultFromHttpResponse(response, err)
+		relayDone(result.err)
 		noteErr(handleCtx, result.err)
 		return result
 	}
 
 	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)
+	logical.finish(result)
 	if result == nil {
 		lastErrMutex.Lock()
 		cause := lastErr
@@ -1730,11 +1878,13 @@ func (self *ClientStrategy) WsDialContext(ctx context.Context, url string, reque
 }
 
 func (self *ClientStrategy) collapseExtenderDialers() {
+	self.collapseDirectoryExtenderDialers(time.Now())
+
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
 	for dialer, _ := range self.dialers {
-		if dialer.IsExtender() && dialer.IsLastSuccess() {
+		if !dialer.fromDirectory && dialer.IsExtender() && dialer.IsLastSuccess() {
 			if self.settings.ExtenderDropTimeout <= time.Now().Sub(dialer.lastErrorTime) {
 				dialer.Close()
 				delete(self.dialers, dialer)
@@ -1748,6 +1898,10 @@ func (self *ClientStrategy) expandExtenderDialers() (expandedDialers []*clientDi
 	// - distribute new ips evenly over new profiles
 	// - distribute existing ids as weighted where needed
 	// - `extenderIpSecrets` overrides new ips
+
+	if self.usesExtenderDirectory() {
+		return self.expandDirectoryExtenderDialers()
+	}
 
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
@@ -1980,6 +2134,13 @@ type clientDialer struct {
 	plainHTTPTransport *http.Transport
 	websocketDialer    *websocket.Dialer
 
+	// fromDirectory is set on a dialer drawn from the extender directory
+	// (net_http_directory_extenders.go), with createTime for its expiry
+	fromDirectory bool
+	createTime    time.Time
+	// relaySession ends when the permission fromDirectory was drawn under does
+	relaySession context.Context
+
 	settings *ClientStrategySettings
 }
 
@@ -2115,8 +2276,11 @@ func (self *clientDialer) WsDialer(settings *ClientStrategySettings) *websocket.
 		}
 		if self.extenderConfig != nil || self.vlessConfig != nil {
 			self.websocketDialer.NetDialContext = refusePlainDial
-		} else if settings.ProxySettings != nil || settings.DialContextSettings != nil {
+		} else if settings.ProxySettings != nil || settings.DialContextSettings != nil && !settings.regionOnlyDial {
 			self.websocketDialer.NetDialContext = settings.ConnectSettings.DialContext
+		} else {
+			// the websocket library's own default dial, with the platform name rule
+			self.websocketDialer.NetDialContext = PlatformDialContext((&net.Dialer{}).DialContext)
 		}
 	}
 	return self.websocketDialer
@@ -2181,6 +2345,7 @@ type dialTiming struct {
 	mutex         sync.Mutex
 	fresh         bool
 	establishTime time.Duration
+	wrote         bool
 }
 
 // trace attaches an httptrace to the request that records whether the
@@ -2206,8 +2371,25 @@ func (self *dialTiming) traceCtx(ctx context.Context, start time.Time) context.C
 			self.establishTime = time.Since(start)
 			self.mutex.Unlock()
 		},
+		WroteHeaders: func() {
+			self.mutex.Lock()
+			self.wrote = true
+			self.mutex.Unlock()
+		},
+		WroteRequest: func(httptrace.WroteRequestInfo) {
+			self.mutex.Lock()
+			self.wrote = true
+			self.mutex.Unlock()
+		},
 	}
 	return httptrace.WithClientTrace(ctx, trace)
+}
+
+// requestWritten reports whether request bytes were flushed to the wire.
+func (self *dialTiming) requestWritten() bool {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	return self.wrote
 }
 
 // sample returns whether a fresh connection was established and, if so, how
@@ -2308,6 +2490,15 @@ func (self *clientDialer) IsExtender() bool {
 	defer self.mutex.Unlock()
 
 	return self.extenderConfig != nil
+}
+
+// hasSucceeded is false for a dialer that has not worked yet, which
+// IsLastSuccess counts as healthy.
+func (self *clientDialer) hasSucceeded() bool {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+
+	return !self.lastSuccessTime.IsZero()
 }
 
 func (self *clientDialer) IsLastSuccess() bool {

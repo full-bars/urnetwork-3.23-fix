@@ -23,6 +23,36 @@ func keysOf(ps []*connect.ProxySettings) []string {
 	return out
 }
 
+// A slow-retry dropped proxy is held below every other proxy at startup, even
+// when its persisted health and grade look best. With no cap (or a cap that
+// covers the list) it still launches as before.
+func TestStartupTrimSelectionDroppedProxyRankedLast(t *testing.T) {
+	withTempHome(t)
+	all := startupSettings("a:1", "b:1", "c:1")
+	state := map[string]ProxyEntry{
+		"a:1": {Health: "up", Graded: true, Score: 0.99},
+		"b:1": {Health: "up", Graded: true, Score: 0.8},
+		"c:1": {Health: "up", Graded: true, Score: 0.7},
+	}
+	noGrade := func(string) (float64, bool) { return 0, false }
+	noEarnings := func(string) float64 { return 0 }
+
+	globalProxySlowRetryState.MarkDropped("a:1")
+
+	launch, held := startupTrimSelection(all, 2, state, noGrade, noEarnings)
+	if got, want := keysOf(held), []string{"a:1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("held = %v, want dropped proxy %v", got, want)
+	}
+	if got, want := keysOf(launch), []string{"b:1", "c:1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("launch = %v, want %v", got, want)
+	}
+
+	launch, held = startupTrimSelection(all, 3, state, noGrade, noEarnings)
+	if len(held) != 0 || len(launch) != 3 {
+		t.Fatalf("cap covers list: launch=%d held=%d, want 3/0 (dropped may be tried again)", len(launch), len(held))
+	}
+}
+
 // At startup nothing is running, so the trim cap used to be applied AFTER the
 // provider launched the entire desired list ("shed 2127" one second after a
 // restart), a burst of thousands of connections exactly when a box is most

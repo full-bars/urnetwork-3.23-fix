@@ -327,7 +327,15 @@ func stunEndpoint(raw string) (host, port string) {
 func lookupHostBounded(host string) ([]net.IP, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), stunProbeTimeout)
 	defer cancel()
-	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if !isPlatformName(host) {
+		return net.DefaultResolver.LookupIP(ctx, "ip", host)
+	}
+	addrs, err := LookupPlatformNetIP(ctx, "ip", host)
+	ips := make([]net.IP, len(addrs))
+	for i, addr := range addrs {
+		ips[i] = addr.AsSlice()
+	}
+	return ips, err
 }
 
 // probeEndpoint resolves familyName on host and issues one STUN binding

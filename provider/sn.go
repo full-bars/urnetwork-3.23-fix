@@ -116,7 +116,7 @@ func walletStatus(opts docopt.Opts) {
 	defer cancel()
 	ctx, cancelTimeout := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelTimeout()
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 	if err := snWalletStatus(ctx, os.Stdout, clientStrategy, apiUrl); err != nil {
 		fmt.Printf("%s\n", err)
 		os.Exit(1)
@@ -148,7 +148,7 @@ func walletSign(opts docopt.Opts) {
 	noOpen, _ := opts.Bool("--no-open")
 	ctx, cancel := walletCommandContext()
 	defer cancel()
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 	if err := snWalletSignUi(ctx, os.Stdout, clientStrategy, apiUrl, coldkeySs58, proof, port, !noOpen); err != nil {
 		fmt.Printf("wallet sign failed: %s\n", err)
 		os.Exit(1)
@@ -187,7 +187,7 @@ func walletSet(opts docopt.Opts) {
 	ctx, cancel := context.WithCancel(event.Ctx())
 	defer cancel()
 
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 
 	coldkeySs58, _ := opts.String("<coldkey_ss58>")
 	if !proof.unsigned() {
@@ -276,7 +276,7 @@ func runClaim(opts docopt.Opts) error {
 	ctx, cancel := context.WithCancel(event.Ctx())
 	defer cancel()
 
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 
 	dryRun, _ := opts.Bool("--dry-run")
 	keyFile, _ := opts.String("--key_file")
@@ -852,7 +852,7 @@ func snStatusCmd(opts docopt.Opts) {
 	ctx, cancel := context.WithTimeout(event.Ctx(), 15*time.Second)
 	defer cancel()
 
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
 	api.SetByJwt(byJwt)
 

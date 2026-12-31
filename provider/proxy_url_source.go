@@ -1289,10 +1289,11 @@ func runURLProxyReaperOnce(ctx context.Context, apiHost string, apiPort uint16) 
 	// whole once-good cache is re-graded over a few cycles (finding MEDIUM
 	// #3).
 	const proxyReaperMaxGradeRefresh = 32
+	var batch probeAddress
 	refreshBudget := proxyReaperMaxGradeRefresh
 	results := make([]probeResultEntry, 0, len(candidates))
 	for _, c := range candidates {
-		res := probeProxy(ctx, c.addr, c.entry.User, c.entry.Password, apiHost, apiPort)
+		res := batch.probe(ctx, c.addr, c.entry.User, c.entry.Password, apiHost, apiPort)
 		entry := probeResultEntry{
 			addr:       c.addr,
 			result:     res,
@@ -1314,7 +1315,7 @@ func runURLProxyReaperOnce(ctx context.Context, apiHost string, apiPort uint16) 
 		// detection), and the reaper must not keep running them on the stale
 		// cadence.
 		if c.wasProbeOK && res == probeAPIReachable && probeCfg.Enabled && refreshBudget > 0 {
-			entry.table = probeTableThroughProxy(ctx, c.addr, c.entry.User, c.entry.Password, "", 0, probeCfg)
+			entry.table = batch.probeTable(ctx, c.addr, c.entry.User, c.entry.Password, apiHost, apiPort, probeCfg)
 			entry.tableProbed = true
 			refreshBudget--
 		}

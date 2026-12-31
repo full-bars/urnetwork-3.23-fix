@@ -418,7 +418,9 @@ func (self *operatorSupervisor) checkCredentials(requestCtx context.Context, dom
 	}
 	go func() {
 		result := operatorSignIn{domain: domain}
-		network, err := self.hooks.signIn(requestCtx, hotkeyauth.Settings{ApiUrl: apiUrl, Operator: domain, Hotkey: self.settings.hotkey})
+		client := platformHTTPClient(apiUrl)
+		defer client.CloseIdleConnections()
+		network, err := self.hooks.signIn(requestCtx, hotkeyauth.Settings{Client: client, ApiUrl: apiUrl, Operator: domain, Hotkey: self.settings.hotkey})
 		if err == nil {
 			result.created = network.Created
 			err = persistOperatorJwt(jwtPath, network.ByJwt)

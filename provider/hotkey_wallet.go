@@ -44,6 +44,7 @@ import (
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/ss58"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/hotkeywallet"
 )
 
@@ -78,6 +79,15 @@ type hotkeyWalletTarget struct {
 	domain string
 	apiUrl string
 	byJwt  string
+}
+
+// A separate transport keeps the standard environment proxy and wraps
+// fresh connections, including those made after a live region change.
+func platformHTTPClient(endpoint string) *http.Client {
+	connect.ProtectPlatformNames(endpoint)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = connect.PlatformDialContext(transport.DialContext)
+	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
 }
 
 func hotkeyWalletSingleTarget(apiUrl, byJwt string) hotkeyWalletTarget {
@@ -188,10 +198,9 @@ func hotkeyWalletCall(ctx context.Context, target hotkeyWalletTarget, method str
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	client := http.Client{
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := platformHTTPClient(origin)
+	defer client.CloseIdleConnections()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -475,7 +484,9 @@ func refuseHotkeyTakeover(entry *hotkeyWalletEntry, hotkey [32]byte, replaceOthe
 // Stores the chain at one operator, then delegates the miner's network there
 // to the chain's head unless the delegation already adopts it.
 func ensureOperatorHotkeyWallet(ctx context.Context, target hotkeyWalletTarget, hotkey *crv4.Keypair, chain []protocol.HotkeyWalletMappingConsent, replaceOther bool) (hotkeyWalletOutcome, error) {
-	operator := hotkeywallet.Operator{ApiUrl: target.apiUrl, ByJwt: target.byJwt}
+	client := platformHTTPClient(target.apiUrl)
+	defer client.CloseIdleConnections()
+	operator := hotkeywallet.Operator{Client: client, ApiUrl: target.apiUrl, ByJwt: target.byJwt}
 	headHash, generation, err := operator.SubmitChain(ctx, chain)
 	if err != nil {
 		return hotkeyWalletOutcome{}, fmt.Errorf("storing the chain: %w", err)

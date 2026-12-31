@@ -1,7 +1,11 @@
 package connect
 
 import (
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // net_http_doh_regional.go -- the regional dns resolver recommendations.
@@ -44,6 +48,14 @@ var regionalDnsServers = []*RegionalDnsServer{
 	{CountryCode: "kz", Name: "Cloudflare", Ipv4: "1.1.1.1", Ipv6: "2606:4700:4700::1111"},
 	{CountryCode: "kz", Name: "Quad9", Ipv4: "9.9.9.10", Ipv6: "2620:fe::10"},
 }
+
+// Why the lists are what they are (upstream connect net_http_doh_regional.go,
+// 2026-11-11): each server must be a public address that answers recursive
+// queries from any network in its country. ir has Shecan and Electro (403.online
+// was a private address). tr has no list because DoH works in Turkey. tm has no
+// list because no resolver there could be verified. kz has Cloudflare and Quad9
+// (it named only Google, which upstream removed). ru's NSDI entries are its
+// recursive resolvers (the old 195.208.6.1 is an authoritative server).
 
 // RegionalDnsServers enumerates the well known regional dns servers
 func RegionalDnsServers() []*RegionalDnsServer {
@@ -152,4 +164,176 @@ func RegionalDnsServerIpv6s(countryCode string) []string {
 		}
 	}
 	return ips
+}
+
+// Ingress dns is the resolution of the names a provider needs to reach the
+// platform itself. The ingress country is the country the operator declared the
+// machine connects from. It is stored only on the machine and is never sent.
+// It never applies to the extender's DNS forwarder or to traffic carried for
+// others (those settings do not set DohSettings.FollowIngressCountry).
+
+// NormalizeIngressCountryCode is the stored form: lower case and trimmed.
+func NormalizeIngressCountryCode(countryCode string) string {
+	return strings.ToLower(strings.TrimSpace(countryCode))
+}
+
+// IngressDnsStrategy is the DoH presets asked ahead of the default DoH servers
+// for one country. It has no plain resolvers: a picked region is encrypted only.
+type IngressDnsStrategy struct {
+	CountryCode string
+	DohUrlsIpv4 []string
+	DohUrlsIpv6 []string
+}
+
+// IngressDnsStrategyForCountry reads the per-country tables. No country and a
+// country with no recommendation take the defaults.
+func IngressDnsStrategyForCountry(countryCode string) *IngressDnsStrategy {
+	countryCode = NormalizeIngressCountryCode(countryCode)
+	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls(countryCode)
+	return &IngressDnsStrategy{
+		CountryCode: countryCode,
+		DohUrlsIpv4: dohUrlsIpv4,
+		DohUrlsIpv6: dohUrlsIpv6,
+	}
+}
+
+// IngressCountryCodes is the countries a user can pick, sorted: those with a
+// recommendation.
+func IngressCountryCodes() []string {
+	seen := map[string]bool{}
+	for _, server := range regionalControlDohServers {
+		seen[server.CountryCode] = true
+	}
+	for _, server := range regionalDnsServers {
+		seen[server.CountryCode] = true
+	}
+	countryCodes := make([]string, 0, len(seen))
+	for countryCode := range seen {
+		countryCodes = append(countryCodes, countryCode)
+	}
+	slices.Sort(countryCodes)
+	return countryCodes
+}
+
+var (
+	processIngressCountry    atomic.Pointer[string]
+	ingressCountryGeneration atomic.Uint64
+)
+
+// ParseIngressCountryCode reads a setting value. "", "off" and "none" are no
+// country. Any other value must be in IngressCountryCodes.
+func ParseIngressCountryCode(value string) (string, error) {
+	countryCode := NormalizeIngressCountryCode(value)
+	switch countryCode {
+	case "", "off", "none":
+		return "", nil
+	}
+	if !slices.Contains(IngressCountryCodes(), countryCode) {
+		return "", fmt.Errorf("connection region must be off or one of %s", strings.Join(IngressCountryCodes(), ", "))
+	}
+	return countryCode, nil
+}
+
+// SetIngressCountryCode sets the country of the process. Running caches whose
+// settings follow it (DohSettings.FollowIngressCountry) use it on their next
+// lookup.
+func SetIngressCountryCode(value string) error {
+	countryCode, err := ParseIngressCountryCode(value)
+	if err != nil {
+		return err
+	}
+	setIngressPolicy(countryCode)
+	return nil
+}
+
+// RequireEncryptedPlatformDNS uses only encrypted defaults when the
+// operator's selection is unknown. It is not a user-selectable country.
+func RequireEncryptedPlatformDNS() { setIngressPolicy("unknown") }
+
+func setIngressPolicy(countryCode string) {
+	ingressWork.Lock()
+	defer ingressWork.Unlock()
+	previous := processIngressCountry.Load()
+	if previous != nil && *previous == countryCode {
+		return
+	}
+	processIngressCountry.Store(&countryCode)
+	for _, cancel := range ingressWork.active {
+		cancel()
+	}
+
+	ingressCountryGeneration.Add(1)
+}
+
+// A process whose setting is owned by another one (a standalone daemon, an
+// operator child, either side of a takeover) re-reads the policy at use.
+var ingressSource atomic.Pointer[func() string]
+var ingressRead sync.Mutex
+
+// The lock makes a removed source final: a read that is already running cannot
+// store its old value after SetIngressSource returns. read must not call back
+// into the ingress settings.
+func SetIngressSource(read func() string) {
+	ingressRead.Lock()
+	defer ingressRead.Unlock()
+	if read == nil {
+		ingressSource.Store(nil)
+	} else {
+		ingressSource.Store(&read)
+	}
+}
+
+// IngressCountryCode is the country of the process, "" when none is picked.
+func IngressCountryCode() string {
+	if ingressSource.Load() != nil {
+		func() {
+			ingressRead.Lock()
+			defer ingressRead.Unlock()
+			if read := ingressSource.Load(); read != nil {
+				setIngressPolicy((*read)())
+			}
+		}()
+	}
+	if countryCode := processIngressCountry.Load(); countryCode != nil {
+		return *countryCode
+	}
+	return ""
+}
+
+// ingressDohSettings is settings with the country's DoH presets ahead of the
+// default servers. The defaults stay. The plain steps go, see
+// effectiveDohSettings. It never writes to the caller's values.
+func ingressDohSettings(settings *DohSettings, countryCode string) *DohSettings {
+	strategy := IngressDnsStrategyForCountry(countryCode)
+	if strategy.CountryCode == "" || settings.DnsResolverSettings == nil {
+		return settings
+	}
+	copied := *settings
+	copied.IngressCountryCode = strategy.CountryCode
+	copied.BootstrapPlainDnsDomains = nil
+	copied.BootstrapPlainDnsReserve = 0
+	resolver := *settings.DnsResolverSettings
+	named := []string{}
+	lead := func(urls []string, servers []DohServer) []DohServer {
+		if len(urls) == 0 || !resolver.EnableRemoteDoh {
+			return servers
+		}
+		ordered := []DohServer{}
+		for _, u := range urls {
+			ordered = append(ordered, DohServer{Url: u, Format: DohFormatWire})
+			named = append(named, u)
+		}
+		for _, server := range servers {
+			if !slices.Contains(urls, server.Url) {
+				ordered = append(ordered, server)
+			}
+		}
+		return ordered
+	}
+	resolver.RemoteDohServersIpv4 = lead(strategy.DohUrlsIpv4, resolver.RemoteDohServersIpv4)
+	resolver.RemoteDohServersIpv6 = lead(strategy.DohUrlsIpv6, resolver.RemoteDohServersIpv6)
+	copied.NamedRemoteDohUrls = slices.Concat(settings.NamedRemoteDohUrls, named)
+	copied.presetDohUrls = named
+	copied.DnsResolverSettings = &resolver
+	return &copied
 }
