@@ -69,6 +69,44 @@ var (
 	providerSupervisedByOpenRCFn = providerSupervisedByOpenRC
 )
 
+// The installer adds an hourly cron job that starts the service again after
+// supervise-daemon gave up on it (respawn_max). The job acts on OpenRC's failed
+// mark, which a stopped service does not have. These paths must match
+// openrc_install_revive in scripts/Provider_Install_Linux.sh.
+const openrcReviveName = "urnetwork-revive"
+
+var (
+	// openrcFailedMarkPath exists while OpenRC counts the service as failed.
+	openrcFailedMarkPath = "/run/openrc/failed/" + openrcServiceName
+	// openrcCronHourlyDir is the hourly queue of crons other than busybox's.
+	openrcCronHourlyDir = "/etc/cron.hourly"
+)
+
+// openrcReviveScriptPaths lists where the installer may have put the job.
+func openrcReviveScriptPaths() []string {
+	return []string{
+		filepath.Join(openrcPeriodicBaseDir, "hourly", openrcReviveName),
+		filepath.Join(openrcCronHourlyDir, openrcReviveName),
+	}
+}
+
+// openrcServiceGaveUp reports whether OpenRC marked the service failed. The
+// mark is a symlink, so it is checked without following it.
+func openrcServiceGaveUp() bool {
+	_, err := os.Lstat(openrcFailedMarkPath)
+	return err == nil
+}
+
+// openrcReviveScheduled returns the installed job's path, or "" without one.
+func openrcReviveScheduled() string {
+	for _, path := range openrcReviveScriptPaths() {
+		if openrcPathExists(path) {
+			return path
+		}
+	}
+	return ""
+}
+
 // systemdRunning reports whether systemd is the running init system. The
 // standard marker is /run/systemd/system, which systemd creates at boot; the
 // mere presence of a systemctl binary is not enough (containers and
@@ -498,6 +536,13 @@ func openrcRouteLifecycle(verb string, args []string, force, dryRun bool) (bool,
 	if err := openrcRunFn(openrcServiceArgv(verb)...); err != nil {
 		return true, fmt.Errorf("rc-service %s %s: %w%s", openrcServiceName, verb, err, openrcElevationHint())
 	}
+	// rc-service does nothing for a service that already gave up, so the hourly
+	// job would start it again. Clearing the failed mark cancels that.
+	if verb == "stop" && openrcServiceGaveUp() {
+		if err := openrcRunFn(openrcServiceArgv("zap")...); err != nil {
+			return true, fmt.Errorf("rc-service %s zap: %w%s", openrcServiceName, err, openrcElevationHint())
+		}
+	}
 	fmt.Printf("%s %s (OpenRC service)\n", openrcVerbPast(verb), openrcServiceName)
 	return true, nil
 }
@@ -819,6 +864,11 @@ func openrcCleanupCronEntries() {
 			}
 		}
 	}
+	for _, path := range openrcReviveScriptPaths() {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "uninstall: warning: could not remove %s: %v (run: sudo rm -f %s)\n", path, err, path)
+		}
+	}
 }
 
 // openrcCleanupService stops and de-registers the service and removes the
@@ -1049,6 +1099,9 @@ func renderOpenRCStatus() error {
 	}
 	fmt.Fprintf(os.Stderr, "\nWARNING: the %s service is enabled in the default runlevel but is NOT running.\n", openrcServiceName)
 	fmt.Fprintf(os.Stderr, "it exited and either failed to restart or exhausted supervise-daemon's respawn limit (respawn_max=10).\n")
+	if job := openrcReviveScheduled(); job != "" && openrcServiceGaveUp() {
+		fmt.Fprintf(os.Stderr, "%s starts it again within about an hour; to cancel that: sudo rc-service %s zap\n", job, openrcServiceName)
+	}
 	fmt.Fprintf(os.Stderr, "  start it:      sudo rc-service %s start\n", openrcServiceName)
 	fmt.Fprintf(os.Stderr, "  if it recurs:  urnet-tools logs   and   rc-service %s status\n", openrcServiceName)
 	return nil

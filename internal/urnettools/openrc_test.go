@@ -31,7 +31,9 @@ func newOpenRCTestRig(t *testing.T, active, installed bool) *openrcTestRig {
 	oldDiscover := discoverSystemdFn
 	oldSupervised := providerSupervisedByOpenRCFn
 	oldAliveFn := openrcProcessAliveFn
+	oldFailed, oldCronHourly := openrcFailedMarkPath, openrcCronHourlyDir
 	t.Cleanup(func() {
+		openrcFailedMarkPath, openrcCronHourlyDir = oldFailed, oldCronHourly
 		openrcProcessAliveFn = oldAliveFn
 		openrcProbeFn, systemdRunningFn = oldProbe, oldSystemd
 		openrcInitScriptPath, openrcRunFn, openrcToolPathFn = oldInit, oldRun, oldToolPath
@@ -60,6 +62,8 @@ func newOpenRCTestRig(t *testing.T, active, installed bool) *openrcTestRig {
 		}
 	}
 	openrcPeriodicBaseDir = filepath.Join(dir, "periodic")
+	openrcCronHourlyDir = filepath.Join(dir, "cron.hourly")
+	openrcFailedMarkPath = filepath.Join(dir, "failed")
 	openrcProbeFn = func() bool { return active }
 	systemdRunningFn = func() bool { return false }
 	openrcToolPathFn = func(name string) string { return name }
@@ -1543,5 +1547,90 @@ func TestOpenRCStatusSilentOnOtherExitCodes(t *testing.T) {
 	out := captureStderr(t, func() { _ = renderOpenRCStatus() })
 	if strings.TrimSpace(out) != "" {
 		t.Fatalf("a non-3 exit code must stay silent, got:\n%s", out)
+	}
+}
+
+// writeOpenRCTestFile creates path (and its directory) for a revive test.
+func writeOpenRCTestFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOpenRCStopCancelsRevive: the hourly job restarts a service OpenRC marked
+// failed, and `rc-service stop` does nothing for such a service. An operator
+// stop through urnet-tools therefore has to clear the mark.
+func TestOpenRCStopCancelsRevive(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		verb string
+		gave bool
+		want []string
+	}{
+		{"stop of a service that gave up", "stop", true, []string{"rc-service urnetwork stop", "rc-service urnetwork zap"}},
+		{"stop of a healthy service", "stop", false, []string{"rc-service urnetwork stop"}},
+		{"restart keeps the mark to OpenRC", "restart", true, []string{"rc-service urnetwork restart"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOpenRCTestRig(t, true, true)
+			if tc.gave {
+				writeOpenRCTestFile(t, openrcFailedMarkPath)
+			}
+			if _, err := openrcRouteLifecycle(tc.verb, nil, true, false); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, argv := range rig.argv {
+				got = append(got, strings.Join(argv, " "))
+			}
+			if strings.Join(got, "; ") != strings.Join(tc.want, "; ") {
+				t.Fatalf("ran %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestOpenRCCleanupRemovesReviveJob: an uninstall must not leave the hourly
+// job behind in either cron queue.
+func TestOpenRCCleanupRemovesReviveJob(t *testing.T) {
+	newOpenRCTestRig(t, true, true)
+	paths := openrcReviveScriptPaths()
+	for _, path := range paths {
+		writeOpenRCTestFile(t, path)
+	}
+
+	openrcCleanup()
+
+	for _, path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s still present after cleanup (err=%v)", path, err)
+		}
+	}
+}
+
+// TestOpenRCStatusNamesTheHourlyRetry: a given-up service with the job
+// installed is retried, and the operator is told how to cancel that. Without
+// the job the warning must not promise a retry.
+func TestOpenRCStatusNamesTheHourlyRetry(t *testing.T) {
+	for _, installed := range []bool{true, false} {
+		newOpenRCTestRig(t, true, true)
+		openrcRunFn = func(args ...string) error { return exitCode3(t) }
+		openrcServiceEnabledFn = func() bool { return true }
+		writeOpenRCTestFile(t, openrcFailedMarkPath)
+		if installed {
+			writeOpenRCTestFile(t, openrcReviveScriptPaths()[0])
+		}
+
+		out := captureStderr(t, func() { _ = renderOpenRCStatus() })
+		if got := strings.Contains(out, "within about an hour"); got != installed {
+			t.Errorf("job installed=%v: retry promised=%v, got:\n%s", installed, got, out)
+		}
+		if got := strings.Contains(out, "rc-service urnetwork zap"); got != installed {
+			t.Errorf("job installed=%v: cancel command shown=%v, got:\n%s", installed, got, out)
+		}
 	}
 }

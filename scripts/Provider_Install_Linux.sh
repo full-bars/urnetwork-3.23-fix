@@ -2063,6 +2063,13 @@ systemd_units_stopped=0
 # the account for non-default setups.
 openrc_user="${URNET_OPENRC_USER:-urnet}"
 openrc_initd_file="/etc/init.d/urnetwork"
+# Paths the hourly revive job uses (see openrc_install_revive).
+openrc_failed_dir=/run/openrc/failed
+openrc_runlevels_dir=/etc/runlevels
+openrc_init_dir=/etc/init.d
+openrc_periodic_dir=/etc/periodic/hourly
+openrc_cron_dir=/etc/cron.hourly
+openrc_crontab_file=/etc/crontabs/root
 openrc_units_stopped=0
 
 stop_systemd_units ()
@@ -2849,6 +2856,7 @@ openrc_teardown_service ()
         rc-service urnetwork stop 2>/dev/null || true
         rc-update del urnetwork default 2>/dev/null || true
         rm -f "$openrc_initd_file" 2>/dev/null || pr_err "warning: could not remove %s" "$openrc_initd_file"
+        rm -f "$openrc_periodic_dir/urnetwork-revive" "$openrc_cron_dir/urnetwork-revive" 2>/dev/null || true
         rm -f /etc/periodic/daily/urnetwork-update /etc/periodic/daily/urnetwork-update.installer-paused \
               /etc/periodic/weekly/urnetwork-update /etc/periodic/weekly/urnetwork-update.installer-paused \
               /etc/periodic/monthly/urnetwork-update /etc/periodic/monthly/urnetwork-update.installer-paused 2>/dev/null || true
@@ -2864,6 +2872,7 @@ openrc_teardown_service ()
         pr_info "    sudo rc-service urnetwork stop"
         pr_info "    sudo rc-update del urnetwork default"
         pr_info "    sudo rm -f %s" "$openrc_initd_file"
+        pr_info "    sudo rm -f %s/urnetwork-revive %s/urnetwork-revive" "$openrc_periodic_dir" "$openrc_cron_dir"
         pr_info "    sudo rm -f /etc/periodic/daily/urnetwork-update /etc/periodic/daily/urnetwork-update.installer-paused"
         pr_info "    sudo rm -f /etc/periodic/weekly/urnetwork-update /etc/periodic/weekly/urnetwork-update.installer-paused"
         pr_info "    sudo rm -f /etc/periodic/monthly/urnetwork-update /etc/periodic/monthly/urnetwork-update.installer-paused"
@@ -3178,6 +3187,84 @@ ROTATE
     fi
 }
 
+# openrc_revive_script prints the hourly job that starts a service again after
+# supervise-daemon gave up on it (respawn_max). OpenRC marks a service failed
+# when that happens. A stopped service has no mark, so this never undoes an
+# operator's stop. A failed start drops the mark, so the job puts it back.
+openrc_revive_script ()
+{
+    cat <<EOF
+#!/bin/sh
+# URnetwork: start the provider again after supervise-daemon gave up on it.
+# Written by URnetwork setup. Cron runs this every hour.
+# To cancel the retries of a service that gave up: rc-service urnetwork zap
+PATH="\$PATH:/usr/sbin:/usr/bin:/sbin:/bin"
+failed="$openrc_failed_dir/urnetwork"
+[ -e "\$failed" ] || exit 0
+# Disabled at boot means the operator does not want it running.
+ls $openrc_runlevels_dir/*/urnetwork > /dev/null 2>&1 || exit 0
+rc-service urnetwork start && exit 0
+ln -sf "$openrc_initd_file" "\$failed"
+EOF
+}
+
+# openrc_revive_target picks the hourly queue this host's cron runs and the
+# service that runs it. It fails when the host has neither.
+openrc_revive_target ()
+{
+    openrc_revive_dir=""
+    openrc_revive_cron=""
+    # busybox crond runs /etc/periodic from its crontab; other crons run
+    # /etc/cron.hourly.
+    if [ -x "$openrc_init_dir/crond" ] && [ -d "$openrc_periodic_dir" ] \
+        && grep -q 'periodic/hourly' "$openrc_crontab_file" 2>/dev/null; then
+        openrc_revive_dir="$openrc_periodic_dir"
+        openrc_revive_cron=crond
+    elif [ -d "$openrc_cron_dir" ]; then
+        for openrc_cron_name in cronie crond vixie-cron dcron fcron cron; do
+            if [ -x "$openrc_init_dir/$openrc_cron_name" ]; then
+                openrc_revive_dir="$openrc_cron_dir"
+                openrc_revive_cron="$openrc_cron_name"
+                break
+            fi
+        done
+    fi
+    [ -n "$openrc_revive_dir" ]
+}
+
+# openrc_install_revive installs the job above where this host's cron will run
+# it, and makes sure that cron service is enabled and running. Without a cron
+# service it warns and installs nothing. It never fails the install.
+openrc_install_revive ()
+{
+    if ! openrc_revive_target; then
+        pr_warn "Found no cron service, so a provider that crashes 10 times in an hour stays stopped. Install cron (Alpine: apk add busybox-openrc) and rerun the installer to have it retried hourly."
+        return 0
+    fi
+
+    openrc_revive_tmp="$(mktemp 2>/dev/null)" || {
+        pr_warn "Could not create a temporary file; the hourly revive job was not installed."
+        return 0
+    }
+    openrc_revive_script > "$openrc_revive_tmp"
+    if ! ${SUDO:-} cp "$openrc_revive_tmp" "$openrc_revive_dir/urnetwork-revive" \
+        || ! ${SUDO:-} chmod 755 "$openrc_revive_dir/urnetwork-revive"; then
+        rm -f "$openrc_revive_tmp"
+        pr_warn "Could not write %s/urnetwork-revive; a service that gives up stays stopped." "$openrc_revive_dir"
+        return 0
+    fi
+    rm -f "$openrc_revive_tmp"
+    if ! ${SUDO:-} rc-update add "$openrc_revive_cron" default > /dev/null 2>&1 \
+        || { ! ${SUDO:-} rc-service "$openrc_revive_cron" status > /dev/null 2>&1 \
+             && ! ${SUDO:-} rc-service "$openrc_revive_cron" start > /dev/null 2>&1; }; then
+        pr_warn "Installed %s/urnetwork-revive, but the %s service is not enabled and running. Run: rc-update add %s default && rc-service %s start" \
+            "$openrc_revive_dir" "$openrc_revive_cron" "$openrc_revive_cron" "$openrc_revive_cron"
+        return 0
+    fi
+    pr_info "Installed %s/urnetwork-revive (run by the %s service): a provider that gives up after repeated crashes is started again within about an hour." \
+        "$openrc_revive_dir" "$openrc_revive_cron"
+}
+
 # install_openrc_units: write the openrc-run service script (supervise-daemon,
 # command_user = the service user, output/error logs under /var/log) and
 # either install it as root or print the exact sudo commands to finish. The
@@ -3325,6 +3412,7 @@ EOF
                && sudo -n chmod 755 "$openrc_initd_file" \
                && sudo -n rc-update add urnetwork default \
                && sudo -n rc-service urnetwork start; then
+                SUDO='sudo -n' openrc_install_revive
                 pr_info "Service urnetwork installed, enabled and started."
                 return 0
             fi
@@ -3337,6 +3425,12 @@ EOF
         pr_info "    sudo chmod +x %s" "$openrc_initd_file"
         pr_info "    sudo rc-update add urnetwork default"
         pr_info "    sudo rc-service urnetwork start"
+        openrc_revive_staged="$(dirname "$openrc_staged")/urnetwork-revive"
+        if openrc_revive_target && openrc_revive_script > "$openrc_revive_staged"; then
+            pr_info "To have a provider that keeps crashing retried every hour, also run:"
+            pr_info "    sudo install -m 755 %s %s/urnetwork-revive" "$openrc_revive_staged" "$openrc_revive_dir"
+            pr_info "    sudo rc-update add %s default && sudo rc-service %s start" "$openrc_revive_cron" "$openrc_revive_cron"
+        fi
         return 0
     fi
 
@@ -3359,6 +3453,7 @@ EOF
         pr_err "Failed to enable the urnetwork service (rc-update add urnetwork default)"
         exit 1
     fi
+    openrc_install_revive
 
     if [ "$openrc_units_stopped" -eq 1 ]; then
         provider_start_due=0

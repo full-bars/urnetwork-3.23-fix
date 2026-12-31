@@ -549,6 +549,146 @@ else
     test_openrc_uninstall_missing_dir_still_tears_down_service
 fi
 
+# --- OpenRC hourly revive ----------------------------------------------------
+# supervise-daemon gives up after respawn_max crashes and OpenRC marks the
+# service failed. An hourly cron job starts it again. These tests run the
+# installer's own script against a redirected filesystem with stub rc commands.
+revive_test_env() {
+    RV="$(mktemp -d)"
+    mkdir -p "$RV/failed" "$RV/runlevels/default" "$RV/init.d" "$RV/stub"
+    printf '#!/bin/sh\n' > "$RV/init.d/urnetwork"
+    chmod 755 "$RV/init.d/urnetwork"
+    printf '#!/bin/sh\necho "$*" >> "%s/calls"\n[ -e "%s/start-fails" ] && [ "$2" = start ] && exit 1\nexit 0\n' "$RV" "$RV" > "$RV/stub/rc-service"
+    cp "$RV/stub/rc-service" "$RV/stub/rc-update"
+    chmod 755 "$RV/stub/rc-service" "$RV/stub/rc-update"
+}
+
+# revive_run: print the revive script with redirected paths and run it once.
+revive_run() {
+    PT_RV="$RV" bash -c '
+        . "$URNET_LIB"
+        openrc_failed_dir="$PT_RV/failed"
+        openrc_runlevels_dir="$PT_RV/runlevels"
+        openrc_initd_file="$PT_RV/init.d/urnetwork"
+        openrc_revive_script > "$PT_RV/revive"
+    '
+    PATH="$RV/stub:$PATH" sh "$RV/revive" > /dev/null 2>&1 || true
+}
+
+revive_calls() { cat "$RV/calls" 2>/dev/null | tr '\n' ';'; }
+
+test_openrc_revive_starts_only_a_service_that_gave_up() {
+    revive_test_env
+    ln -s "$RV/init.d/urnetwork" "$RV/runlevels/default/urnetwork"
+    revive_run
+    assert_eq "" "$(revive_calls)" "revive leaves a service with no failed mark alone (operator stop, running, never started)"
+    ln -s "$RV/init.d/urnetwork" "$RV/failed/urnetwork"
+    revive_run
+    assert_eq "urnetwork start;" "$(revive_calls)" "revive starts a service that gave up"
+    rm -rf "$RV"
+}
+test_openrc_revive_starts_only_a_service_that_gave_up
+
+test_openrc_revive_leaves_a_disabled_service_alone() {
+    revive_test_env
+    ln -s "$RV/init.d/urnetwork" "$RV/failed/urnetwork"
+    revive_run
+    assert_eq "" "$(revive_calls)" "revive does not start a service that is disabled at boot"
+    rm -rf "$RV"
+}
+test_openrc_revive_leaves_a_disabled_service_alone
+
+test_openrc_revive_keeps_retrying_after_a_failed_start() {
+    revive_test_env
+    ln -s "$RV/init.d/urnetwork" "$RV/runlevels/default/urnetwork"
+    ln -s "$RV/init.d/urnetwork" "$RV/failed/urnetwork"
+    : > "$RV/start-fails"
+    printf '#!/bin/sh\necho "$*" >> "%s/calls"\nrm -f "%s/failed/urnetwork"\nexit 1\n' "$RV" "$RV" > "$RV/stub/rc-service"
+    revive_run
+    assert_eq "1" "$([ -L "$RV/failed/urnetwork" ] && echo 1 || echo 0)" "a failed start puts the failed mark back for the next hour"
+    rm -rf "$RV"
+}
+test_openrc_revive_keeps_retrying_after_a_failed_start
+
+# revive_install KIND: run openrc_install_revive on a fake host.
+revive_install() {
+    PT_RV="$RV" bash -c '
+        . "$URNET_LIB"
+        openrc_periodic_dir="$PT_RV/periodic/hourly"
+        openrc_cron_dir="$PT_RV/cron.hourly"
+        openrc_crontab_file="$PT_RV/crontab"
+        openrc_init_dir="$PT_RV/init.d"
+        openrc_failed_dir="$PT_RV/failed"
+        openrc_runlevels_dir="$PT_RV/runlevels"
+        openrc_initd_file="$PT_RV/init.d/urnetwork"
+        PATH="$PT_RV/stub:$PATH"
+        openrc_install_revive
+    ' 2>&1
+}
+
+revive_add_cron_service() {
+    printf '#!/bin/sh\n' > "$RV/init.d/$1"
+    chmod 755 "$RV/init.d/$1"
+}
+
+test_openrc_revive_install_on_busybox_crond() {
+    revive_test_env
+    mkdir -p "$RV/periodic/hourly"
+    printf '0 * * * * run-parts /etc/periodic/hourly\n' > "$RV/crontab"
+    revive_add_cron_service crond
+    local out
+    out="$(revive_install)"
+    assert_eq "1" "$([ -x "$RV/periodic/hourly/urnetwork-revive" ] && echo 1 || echo 0)" "Alpine: the revive script lands in the periodic hourly queue"
+    assert_eq "1" "$(grep -c '^add crond default$' "$RV/calls")" "Alpine: crond is enabled at boot"
+    assert_eq "1" "$(echo "$out" | grep -c 'crond service')" "the installer says which cron service runs it"
+    rm -rf "$RV"
+}
+test_openrc_revive_install_on_busybox_crond
+
+test_openrc_revive_install_on_cron_hourly() {
+    revive_test_env
+    mkdir -p "$RV/cron.hourly"
+    revive_add_cron_service cronie
+    revive_install > /dev/null
+    assert_eq "1" "$([ -x "$RV/cron.hourly/urnetwork-revive" ] && echo 1 || echo 0)" "cronie: the revive script lands in cron.hourly"
+    assert_eq "1" "$(grep -c '^add cronie default$' "$RV/calls")" "cronie is enabled at boot"
+    rm -rf "$RV"
+}
+test_openrc_revive_install_on_cron_hourly
+
+test_openrc_revive_install_without_cron() {
+    revive_test_env
+    mkdir -p "$RV/periodic/hourly" "$RV/cron.hourly"
+    local out
+    out="$(revive_install)"
+    assert_eq "0" "$(find "$RV" -name urnetwork-revive | wc -l | tr -d ' ')" "no cron service: nothing is installed"
+    assert_eq "" "$(revive_calls)" "no cron service: no OpenRC command runs"
+    assert_eq "1" "$(echo "$out" | grep -c 'no cron service')" "no cron service: the installer warns"
+    rm -rf "$RV"
+}
+test_openrc_revive_install_without_cron
+
+test_openrc_teardown_removes_the_revive_script() {
+    revive_test_env
+    mkdir -p "$RV/periodic/hourly" "$RV/cron.hourly"
+    : > "$RV/periodic/hourly/urnetwork-revive"
+    : > "$RV/cron.hourly/urnetwork-revive"
+    PT_RV="$RV" bash -c '
+        . "$URNET_LIB"
+        openrc_periodic_dir="$PT_RV/periodic/hourly"
+        openrc_cron_dir="$PT_RV/cron.hourly"
+        openrc_initd_file="$PT_RV/init.d/urnetwork"
+        openrc_user_home() { echo "$PT_RV/home"; }
+        id() { echo 0; }
+        SUDO=
+        PATH="$PT_RV/stub:$PATH"
+        openrc_teardown_service
+    ' > /dev/null 2>&1
+    assert_eq "0" "$(find "$RV" -name urnetwork-revive | wc -l | tr -d ' ')" "uninstall removes the revive script"
+    rm -rf "$RV"
+}
+test_openrc_teardown_removes_the_revive_script
+
 # --- TEST: portable wget flags (BusyBox portability) ---
 # The installer used to pass GNU-only wget flags unconditionally. BusyBox wget
 # rejects --connect-timeout (it spells that -T SEC) and may lack
@@ -679,6 +819,8 @@ test_openrc_sudo_finalizes_before_start() {
         openrc_initd_file="$PT_ROOT/initd"
         openrc_root_tool_dir="$PT_ROOT/root-tool"
         openrc_root_tool_path="$openrc_root_tool_dir/urnet-tools"
+        openrc_periodic_dir="$PT_ROOT/no-periodic"
+        openrc_cron_dir="$PT_ROOT/no-cron"
         openrc_user_home() { echo "$PT_ROOT/home"; }
         id() { if [ "$1" = -u ]; then echo 1000; else return 0; fi; }
         sudo() {
