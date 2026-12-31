@@ -187,6 +187,7 @@ func apiProbeHostPort(apiUrl string) (string, uint16) {
 	if err != nil || u.Hostname() == "" {
 		return defaultAPIHost, uint16(defaultAPIPort)
 	}
+	connect.ProtectPlatformNames(apiUrl)
 	apiProbeHost := u.Hostname()
 	apiProbePort := uint16(defaultAPIPort)
 	if p := u.Port(); p != "" {

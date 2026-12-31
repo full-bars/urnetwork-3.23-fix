@@ -216,31 +216,42 @@ func readSocks5ConnectReply(conn net.Conn) bool {
 	return header[1] == 0x00
 }
 
-// apiProbeAddr caches the resolved IP for api.bringyour.com so each probe
-// doesn't trigger a fresh DNS lookup through every proxy.
-var apiProbeAddr struct {
-	mu   sync.Mutex
-	ip   net.IP
-	port uint16
-	host string
+// Each batch owns one lookup, including its negative result. Waiting
+// workers can leave independently without canceling other probes.
+type probeAddress struct {
+	once  sync.Once
+	ready chan struct{}
+	ip    net.IP
 }
 
-func resolveAPIProbeAddr(host string, port uint16) (net.IP, uint16) {
-	apiProbeAddr.mu.Lock()
-	defer apiProbeAddr.mu.Unlock()
-	if apiProbeAddr.ip != nil && apiProbeAddr.host == host && apiProbeAddr.port == port {
-		return apiProbeAddr.ip, apiProbeAddr.port
+func (a *probeAddress) resolve(ctx context.Context, lookup func(context.Context) net.IP) net.IP {
+	if ctx.Err() != nil {
+		return nil
 	}
-	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer lookupCancel()
+	a.once.Do(func() {
+		a.ready = make(chan struct{})
+		go func() {
+			defer close(a.ready)
+			a.ip = lookup(ctx)
+		}()
+	})
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-a.ready:
+		return a.ip
+	}
+}
+
+func resolveAPIProbeAddr(ctx context.Context, host string, port uint16) (net.IP, uint16) {
+	connect.ProtectPlatformNames("https://" + host)
+	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	ips, err := connect.LookupPlatformNetIP(lookupCtx, "ip4", host)
 	if err != nil || len(ips) == 0 {
 		return nil, 0
 	}
-	apiProbeAddr.ip = ips[0].AsSlice()
-	apiProbeAddr.port = port
-	apiProbeAddr.host = host
-	return apiProbeAddr.ip, apiProbeAddr.port
+	return ips[0].AsSlice(), port
 }
 
 // proxyProbeTLSClientConfig builds the TLS client config used to verify the
@@ -270,6 +281,10 @@ var proxyProbeTLSClientConfig = func(serverName string) *tls.Config {
 // greeting method byte is inspected, so a partial reply or "no acceptable
 // method" (0xFF) is not mistaken for a live proxy (finding H1).
 func probeProxy(ctx context.Context, address, user, password string, apiHost string, apiPort uint16) probeResult {
+	return new(probeAddress).probe(ctx, address, user, password, apiHost, apiPort)
+}
+
+func (a *probeAddress) probe(ctx context.Context, address, user, password string, apiHost string, apiPort uint16) probeResult {
 	stagger := time.Duration(mathrand.Intn(int(proxyProbeStagger)))
 	timer := time.NewTimer(stagger)
 	select {
@@ -304,7 +319,10 @@ func probeProxy(ctx context.Context, address, user, password string, apiHost str
 	}
 
 	// Stage 2: SOCKS5 CONNECT to api.bringyour.com:443 (or custom apiHost)
-	apiIP, apiPort := resolveAPIProbeAddr(apiHost, apiPort)
+	apiIP := a.resolve(ctx, func(ctx context.Context) net.IP {
+		ip, _ := resolveAPIProbeAddr(ctx, apiHost, apiPort)
+		return ip
+	})
 	if apiIP == nil {
 		// DNS failed — can't probe, but the proxy is SOCKS5-reachable.
 		// Return socks5-only so it isn't discarded; the reaper will retry.
@@ -370,6 +388,9 @@ func probeProxySocks5(ctx context.Context, address string, timeout time.Duration
 // carried into the probe so credentialed entries are evaluated on the same
 // terms the real auth path uses (finding H3).
 func probeAndFilterProxyURLLines(ctx context.Context, lines []string, apiHost string, apiPort uint16) (apiOK, socks5Only []string) {
+	return new(probeAddress).filter(ctx, lines, apiHost, apiPort)
+}
+func (shared *probeAddress) filter(ctx context.Context, lines []string, apiHost string, apiPort uint16) (apiOK, socks5Only []string) {
 	type result struct {
 		idx int
 		r   probeResult
@@ -428,7 +449,7 @@ func probeAndFilterProxyURLLines(ctx context.Context, lines []string, apiHost st
 		go func(i int, address, user, password string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = result{i, probeProxy(ctx, address, user, password, apiHost, apiPort)}
+			results[i] = result{i, shared.probe(ctx, address, user, password, apiHost, apiPort)}
 			completed.Add(1)
 		}(i, address, user, password)
 	}
