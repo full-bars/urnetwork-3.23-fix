@@ -21,7 +21,6 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `protocol/` | Protocol Buffer definitions. Generated Go code is not edited by hand. |
 | `api/` | API endpoint definitions. |
 | `blocker/`, `security/` | Generators for the built-in blocklist data. `blocker/sign` signs a network update payload. [Blocklist Sync](docs/Blocklist-Sync.md) explains how the tables stay current. |
-| `fleetdevice/` | The provider's half of a Top 200 claim: it checks a fleet binding and signs it with the client key. `fleetdevice/fleetauth/` holds the hotkey authorization and signature checks. |
 | `durablesys/`, `durablevolume/`, `hotkeywallet/` | Storage and wallet helpers used by the Bittensor claim and fleet storage tools. `durablevolume` also exposes `CheckOwnerLocalPreparation`, a read-only owner-local plan preflight check used before applying fleet storage. |
 | `third_party/` | Vendored dependencies we patch (see `THIRD_PARTY_LICENSES.md`). |
 | `connectctl/`, `emoji/` | Upstream tools copied in as they are. |
@@ -31,7 +30,7 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `monitoring/` | The Prometheus and Grafana bundle. See [Monitoring](docs/Monitoring.md). |
 | `pelican/` | The Pelican game-server panel egg. |
 | `workers/` | Cloudflare Worker sources for the download and install web addresses. |
-| `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
+| `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` is copied as `Guides`, `Beginner-Guide`, `Intermediate-Guide` and `Advanced-Guide`. `docs/design/` is not copied. |
 | `releases/` | One release-notes file per tag (`v3.23.0-fix.*`). |
 | `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](docs/Blocklist-Sync.md). The systemd shakedown runs a real hotswap with RAM logs on and off, waits for the old process to drain, and checks that the successor stays active. Its test unit has the start limit disabled so it can restart quickly. |
 
@@ -53,7 +52,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Self-protection | `thrash_*.go`, `mempressure*.go`, `memory_headroom.go`, `oom_cap.go`, `mem_shed.go`, `resource_*.go`, `liveness_*.go`, `loop_supervisor.go`, `incident_capture.go`, `client_limit_hold.go`, `pool_health.go` | Watch memory and swap, shrink the proxy count before the box falls over, exit cleanly for a supervised restart, and capture evidence when something stalls. |
 | Extender role | `extender_*.go` (without the byte tally below) | Activate and run the extender role, probe and announce it, keep the extender directory on disk, and remove temporary files that an interrupted save left behind. |
 | Transport choices | `h3*.go`, `h1plus_metrics.go`, `family_transport.go`, `smart_dialer_probe.go`, `socks5_udp.go`, `ssrf_guard.go`, `direct.go`, `alt_url.go` | Pick HTTP/3 or HTTP/1, the IPv4 and IPv6 families, and direct (no proxy) providing. |
-| Logs, metrics and status | `shmlog_*.go`, `critlog.go`, `important_log*.go`, `tlog.go`, `metrics_*.go`, `metrics_persist.go`, `lifetime_metrics.go`, `client_identity_*.go`, `node_snapshot*.go`, `operator_feed.go`, `baseline.go`, `enforcement_log.go`, `hourly_pulse.go`, `earn_tracker.go`, `verdict_feed.go`, `cpuwindow/`, `extender_bytes_tally.go` | RAM logs, the critical event log, the Prometheus endpoint, the status snapshot that `urnet-tools status` and `top` read, the `cpu_window` CPU subsystem split, `extender_bytes_tally.json` lifetime extender port totals, and the local behaviour record. |
+| Logs, metrics and status | `shmlog_*.go`, `critlog.go`, `important_log*.go`, `tlog.go`, `metrics_*.go`, `metrics_persist.go`, `lifetime_metrics.go`, `client_identity_*.go`, `node_snapshot*.go`, `operator_feed.go`, `baseline.go`, `enforcement_log.go`, `hourly_pulse.go`, `earn_tracker.go`, `verdict_feed.go`, `cpuwindow/`, `extender_bytes_tally.go` | RAM logs, the critical event log, the Prometheus endpoint, the status snapshot that `urnet-tools status` and `top` read, the saved lifetime totals, the in-memory unique client counts, the `cpu_window` CPU subsystem split, `extender_bytes_tally.json` lifetime extender port totals, and the local behaviour record. |
 | DNS and disk | `doh_cache.go`, `disk_bench_metrics.go` | Persistent DNS-over-HTTPS cache and disk speed checks. |
 | Bittensor Subnet 25 | `sn*.go`, `head_status*.go`, `snclaim_cmd.go`, `bt_*.go`, `claim_*.go`, `fleet*.go`, `fleet_init.go`, `storage_preparation_unix.go`, `hotkey_wallet.go`, `wallet_*`, `operator_clientauth.go` | Network wallet consent, claims and claim daemons, fleet manifest setup (`provider fleet init`) and registration, the read-only `head-status` answer, the claim date estimate (`sn_wait.go`), offline mainnet fleet storage preparation, epoch 8 late-binding reporting, hotkey delegation and multi-operator provide. The operator guides are the `docs/Bittensor-*.md` pages. |
 
@@ -74,7 +73,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Diagnostics | `diag.go` in the tool, `provider/diag_bundle.go` | Capture profiles and diagnostic summaries through the provider control socket. |
 | Subnet 25 | `wallet.go`, `sn_status.go`, `sn_payee.go` | Wallet consent, `sn-status` and which coldkey pays. |
 
-The tests (`*_test.go`) sit next to the code they check.
+The tests (`*_test.go`) sit next to the code they check. A check that fails once and passes on a re-run is a flaky test. See [Known Flaky Tests](docs/Known-Flaky-Tests.md) for the list, the cause where it is known, and how to re-run one.
 
 ## The core network stack (repo root)
 
@@ -82,10 +81,10 @@ The Go files in the repo root are one package. Names start with the topic.
 
 | Prefix | What it does |
 | :--- | :--- |
-| `transfer*.go`, `p2p_source_controls.go` | Contracts, the send and receive queues, encryption (including `transfer_encrypt_cancellation.go` and post-quantum provide capability), P2P source policy controls, routing and round-trip timing. |
+| `transfer*.go`, `p2p_source_controls.go` | Contracts, the send and receive queues, encryption (including `transfer_encrypt_cancellation.go` and post-quantum provide capability and client key registration in `transfer_key_registration.go`), P2P source policy controls, routing and round-trip timing. |
 | `transport*.go` | Connecting to the platform: HTTP/1, HTTP/1+ (`transport_h1plus.go`), HTTP/3 and its datagram lane (`transport_h3_*.go`), WebRTC peer-to-peer, `Retry-After` and connection-cap backoff (`transport_retry_after.go`), and the pluggable tunnel (`transport_pt*.go`). `transport_family*.go` runs separate IPv4 and IPv6 transports. |
 | `reconnect_*.go`, `govern_*.go`, `governor_*.go` | Limits that stop reconnect storms and record what the governors enforced. |
-| `ip*.go` | Packet relay, fragments, ICMP, UDP polling, and the security policy (`ip_security*.go`: blocklists and traffic classification). |
+| `ip*.go` | Packet relay, fragments, ICMP, UDP polling, and the security policy (`ip_security*.go`: blocklists, traffic classification and the provider-local rule in `ip_security_local.go`, `ip_security_dial.go` and `ip_security_nat_dial.go`). |
 | `net*.go` | HTTP, DNS-over-HTTPS (`net_http_doh*.go`, including `net_http_doh_bootstrap.go` plain DNS fallback), the smart dialer and resilient connections. |
 | `proxy_health.go`, `proxy_scout_score.go`, `proxy_target_family.go` | Proxy health scoring shared with the provider. |
 | `log_quiet.go`, `backend_health.go`, `provider/log_level.go` | The opt-in quiet log level and the backend health summary that replaces the hidden lines. |
