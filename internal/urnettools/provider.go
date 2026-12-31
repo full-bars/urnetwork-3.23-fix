@@ -46,6 +46,9 @@ type Provider struct {
 	Unit string
 	// PID is the running process ID (0 when the unit exists but is stopped).
 	PID int
+	// installUser is the account that owns the files of an update. Only an
+	// update sets it (see installAccount).
+	installUser string
 	// Running reports whether a live process was observed.
 	Running bool
 	// Version is the provider binary version ("" if undetermined).
@@ -376,6 +379,17 @@ func scanVersionStamp(r io.Reader) string {
 	}
 }
 
+var versionProbeWait = time.Second
+
+// versionProbeCommand builds the version probe. The program can belong to
+// another account, and a child of it that keeps the output open must not hold
+// the tool.
+func versionProbeCommand(ctx context.Context, binary string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, binary, "--version")
+	cmd.WaitDelay = versionProbeWait
+	return cmd
+}
+
 func providerVersionFromExec(binary string) string {
 	// Defense-in-depth: refuse to execute anything that does not look like a
 	// provider binary. Discovery already gates this via isProviderArg before
@@ -386,7 +400,7 @@ func providerVersionFromExec(binary string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "--version")
+	cmd := versionProbeCommand(ctx, binary)
 	// Root never runs a program another account can change with root's rights.
 	out, err := runAsFileOwner(cmd, binary)
 	if err != nil {

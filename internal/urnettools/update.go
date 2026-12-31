@@ -827,6 +827,7 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	if err != nil {
 		return fmt.Errorf("update %s: %w", providerLabel(p), err)
 	}
+	p.installUser = installAccount(p, account)
 	var release func()
 	lerr := account.run(func() (err error) {
 		release, err = acquireUpdateLock(p.Binary + ".update.lock")
@@ -933,7 +934,7 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	}
 
 	// Swap with ownership preserved for the provider user.
-	if err := installProviderBinary(staged, p.Binary, p.User); err != nil {
+	if err := installProviderBinary(staged, p.Binary, p.installUser); err != nil {
 		return fmt.Errorf("swap binary: %w", err)
 	}
 	fmt.Printf("swapped %s -> %s\n", staged, p.Binary)
@@ -1510,7 +1511,7 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		if backup != "" {
 			fmt.Printf("🔄 Restoring previous binary from backup %s...\n", backup)
 			// Route rollback through installBinary for atomic temp+rename, never in-place truncate (F-4)
-			if rerr := installProviderBinary(backup, p.Binary, p.User); rerr != nil {
+			if rerr := installProviderBinary(backup, p.Binary, p.installUser); rerr != nil {
 				fmt.Printf("warning: atomic rollback failed: %v\n", rerr)
 				return fmt.Errorf("update %s: could not confirm HotSwap version %s: %s; rollback from %s failed: %w; the installed binary remains at %s; provider PID %d was not restarted", providerLabel(p), cfg.Tag, observation, backup, rerr, p.Binary, oldPID)
 			} else {
@@ -2190,7 +2191,8 @@ func migrateUnitToNotify(p Provider) (bool, error) {
 // file (e.g. transient units).
 func resolveUnitFilePath(p Provider) (string, error) {
 	var args []string
-	if isUserUnit(p.Unit) && p.User != "" {
+	userUnit := isUserUnit(p.Unit) && p.User != ""
+	if userUnit {
 		args = append([]string{"systemctl"}, systemctlUserArgs(p.User)...)
 	} else {
 		args = []string{"systemctl"}
@@ -2200,7 +2202,30 @@ func resolveUnitFilePath(p Provider) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("systemctl show -p FragmentPath %s: %w", p.Unit, err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	path := strings.TrimSpace(string(out))
+	if userUnit && os.Geteuid() == 0 {
+		return path, checkUserUnitPath(p, path)
+	}
+	return path, nil
+}
+
+// checkUserUnitPath checks the unit file path that an account's own service
+// manager told root. The account can make it answer anything, so outside the
+// account's home only a file with the name of the unit is accepted.
+func checkUserUnitPath(p Provider, path string) error {
+	home := p.StateHome
+	if home == "" {
+		home = homeForUser(p.User)
+	}
+	name := filepath.Base(path)
+	if path == "" || name == p.Unit || home != "" && strings.HasPrefix(filepath.Clean(path), filepath.Clean(home)+"/") {
+		return nil
+	}
+	// urnetwork@1.service comes from urnetwork@.service
+	if at := strings.IndexByte(p.Unit, '@'); at >= 0 && name == p.Unit[:at+1]+filepath.Ext(p.Unit) {
+		return nil
+	}
+	return fmt.Errorf("the service manager of %s names %s as the file of %s; root does not change it", p.User, path, p.Unit)
 }
 
 // rewriteUnitContent rewrites a systemd unit file's content, replacing

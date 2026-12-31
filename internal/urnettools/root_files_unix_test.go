@@ -3,12 +3,16 @@
 package urnettools
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func writeTestFile(t *testing.T, path, text string, mode os.FileMode) {
@@ -119,8 +123,8 @@ func TestRootInstallsWithTheRightsOfTheOwner(t *testing.T) {
 	if _, err := accountForBinary(Provider{Binary: system2, User: "1000", PID: 1}); err == nil {
 		t.Fatal("a system file was accepted as a provider")
 	}
-	if a, err := accountForBinary(Provider{Binary: system2, User: "root", PID: 1}); a != nil || err != nil {
-		t.Fatalf("root's own provider: %v %v", a, err)
+	if a, err := accountForBinary(Provider{Binary: system2, User: "root"}); a != nil || err != nil {
+		t.Fatalf("a stopped service of root: %v %v", a, err)
 	}
 	if err := installBinary(src, system2, "1000"); err != nil || fileUID(t, system2) != 0 {
 		t.Fatalf("root's tree must stay root's: %v", err)
@@ -190,36 +194,6 @@ func TestProviderCommandRunsAsAnAccountWithoutAName(t *testing.T) {
 	}
 }
 
-func TestUserTimerIsWrittenWithTheAccountsRights(t *testing.T) {
-	base := needRealRoot(t)
-	account := timerFileAccount(Provider{User: "1000"}, true)
-	if account == nil || account.uid != testUID || timerFileAccount(Provider{User: "1000"}, false) != nil {
-		t.Fatalf("account = %+v", account)
-	}
-	units := filepath.Join(base, "home/units")
-	system := filepath.Join(base, "system")
-	for _, dir := range []string{units, system} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	chownAll(t, testUID, filepath.Dir(units), units)
-	link := filepath.Join(base, "home/link")
-	if err := os.Symlink(system, link); err != nil {
-		t.Fatal(err)
-	}
-	write := func(dir string) error {
-		path := filepath.Join(dir, "x.timer")
-		return account.run(func() error { return writeTimerUnitAtomic(path, "[Timer]\n") })
-	}
-	if err := write(units); err != nil || fileUID(t, filepath.Join(units, "x.timer")) != testUID {
-		t.Fatalf("a normal timer: %v", err)
-	}
-	if err := write(link); err == nil {
-		t.Fatal("root wrote a unit through the account's link")
-	}
-}
-
 func TestPortCapabilityNeedsAProviderBuild(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "python3")
 	writeTestFile(t, program, "not a provider", 0o755)
@@ -235,5 +209,197 @@ func TestPortCapabilityNeedsAProviderBuild(t *testing.T) {
 		if strings.HasSuffix(name, "setcap") {
 			t.Fatal("setcap ran")
 		}
+	}
+}
+
+// Any account can start a setuid program under the name urnetwork. The process
+// then belongs to root, and root must not replace or run that program.
+func TestSetuidProgramIsNotRootsProvider(t *testing.T) {
+	base := needRealRoot(t)
+	su := filepath.Join(base, "su")
+	writeTestFile(t, su, "#!/bin/sh\necho ran > "+base+"/ran\n", 0o755)
+	p := Provider{Binary: su, User: "root", PID: 1 << 30, Running: true}
+	if _, err := accountForBinary(p); err == nil {
+		t.Error("root would replace a setuid program")
+	}
+	if err := providerSubcommand(p, "proxy", "list"); err == nil {
+		t.Error("root would run a setuid program")
+	}
+	if _, err := os.Stat(filepath.Join(base, "ran")); err == nil {
+		t.Error("root ran it")
+	}
+
+	// A provider that root runs itself is still accepted. This test binary is
+	// built from the same main module.
+	image, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Binary = filepath.Join(base, "urnetwork")
+	writeTestFile(t, p.Binary, string(image), 0o755)
+	if a, err := accountForBinary(p); a != nil || err != nil {
+		t.Errorf("root's own provider: %v %v", a, err)
+	}
+	if _, err := os.Stat("/proc/self/exe"); err == nil {
+		// a damaged file does not stop the repair while the provider runs
+		writeTestFile(t, p.Binary, "damaged", 0o755)
+		p.PID = os.Getpid()
+		if _, err := accountForBinary(p); err != nil {
+			t.Errorf("a damaged file of a running provider: %v", err)
+		}
+	}
+}
+
+// The account can move its directory between the check and the install.
+func TestAccountWithoutANameKeepsItsUIDUntilTheInstall(t *testing.T) {
+	base := needRealRoot(t)
+	const nameless = 1234
+	src := filepath.Join(base, "staged")
+	writeTestFile(t, src, "new", 0o600)
+	bin, system := filepath.Join(base, "home/bin"), filepath.Join(base, "cron.daily")
+	writeTestFile(t, filepath.Join(bin, "urnetwork"), "old", 0o755)
+	if err := os.Mkdir(system, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chownAll(t, nameless, filepath.Dir(bin), bin, filepath.Join(bin, "urnetwork"))
+	p := Provider{Binary: filepath.Join(bin, "urnetwork"), PID: 1 << 30}
+	account, err := accountForBinary(p)
+	if err != nil || account == nil || account.uid != nameless {
+		t.Fatalf("account = %+v, %v", account, err)
+	}
+	user := installAccount(p, account)
+	if err := installBinary(src, p.Binary, user); err != nil || fileUID(t, p.Binary) != nameless {
+		t.Fatalf("a normal update: %v", err)
+	}
+	if err := os.Rename(bin, bin+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(system, bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := installBinary(src, p.Binary, user); err == nil {
+		t.Error("root wrote through the swapped directory")
+	}
+	if entries, _ := os.ReadDir(system); len(entries) != 0 {
+		t.Errorf("the system directory got %v", entries)
+	}
+}
+
+func TestHomeFileOfAnotherAccountIsWrittenWithItsRights(t *testing.T) {
+	base := needRealRoot(t)
+	home := filepath.Join(base, "home")
+	marker := filepath.Join(home, ".urnetwork/proxy_self_heal")
+	secret := filepath.Join(base, "secret")
+	writeTestFile(t, secret, "secret", 0o644)
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chownAll(t, testUID, home)
+	t.Setenv("HOME", home)
+	if err := writeSelfHeal("on", nil); err != nil || fileUID(t, marker) != testUID || fileUID(t, filepath.Dir(marker)) != testUID {
+		t.Fatalf("a first write: %v", err)
+	}
+	// a file that an older root run left behind
+	chownAll(t, 0, marker)
+	if err := writeSelfHeal("off", nil); err != nil || fileUID(t, marker) != testUID {
+		t.Fatalf("a file of root: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSelfHeal("on", nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(secret); string(data) != "secret" {
+		t.Fatalf("root wrote through the account's link: %q", data)
+	}
+}
+
+func TestHomeFileKeepsALinkedDirectoryOfTheCaller(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "disk"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("disk", filepath.Join(home, ".urnetwork")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	if err := writeSelfHeal("on", nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, "disk/proxy_self_heal")); string(data) != "on\n" {
+		t.Fatalf("marker = %q", data)
+	}
+}
+
+func TestProviderInAnAccountsTreeRunsAsTheAccount(t *testing.T) {
+	base := needRealRoot(t)
+	home := filepath.Join(base, "home")
+	prog := filepath.Join(home, "urnetwork")
+	writeTestFile(t, prog, "#!/bin/sh\nid -u\n", 0o755)
+	chownAll(t, testUID, home, prog)
+	for _, c := range []struct {
+		goos, user, want string
+	}{
+		{"darwin", "root", "1000"}, {"freebsd", "", "1000"},
+		{"linux", "root", "0"}, {"darwin", "1001", "0"},
+	} {
+		cmd := exec.Command(prog)
+		dropped := dropToTreeOwner(cmd, Provider{User: c.user}, c.goos)
+		out, err := cmd.Output()
+		if got := strings.TrimSpace(string(out)); err != nil || got != c.want || dropped != (c.want != "0") {
+			t.Errorf("%s user %q: ran as %q, dropped %v, %v", c.goos, c.user, got, dropped, err)
+		}
+	}
+	chownAll(t, 0, home, prog)
+	if dropToTreeOwner(exec.Command(prog), Provider{User: "root"}, "darwin") {
+		t.Error("a tree of root needs no other account")
+	}
+}
+
+func TestUserUnitPathFromTheAccountsManager(t *testing.T) {
+	p := Provider{User: "alice", StateHome: "/home/alice", Unit: "urnetwork.service"}
+	at := p
+	at.Unit = "urnetwork@1.service"
+	for _, c := range []struct {
+		p    Provider
+		path string
+		ok   bool
+	}{
+		{p, "/home/alice/.config/systemd/user/urnetwork.service", true},
+		{p, "/home/alice/.config/systemd/user/alias.service", true},
+		{p, "/etc/systemd/user/urnetwork.service", true},
+		{at, "/etc/systemd/user/urnetwork@.service", true},
+		{p, "", true},
+		{p, "/etc/systemd/system/sshd.service", false},
+		{at, "/etc/systemd/system/getty@.service", false},
+		{p, "/home/alice/../../etc/systemd/system/sshd.service", false},
+		{p, "/home/alice2/x.service", false},
+	} {
+		if err := checkUserUnitPath(c.p, c.path); (err == nil) != c.ok {
+			t.Errorf("%s for %s: %v", c.path, c.p.Unit, err)
+		}
+	}
+}
+
+func TestVersionProbeDoesNotWaitForAChild(t *testing.T) {
+	old := versionProbeWait
+	versionProbeWait = 10 * time.Millisecond
+	t.Cleanup(func() { versionProbeWait = old })
+	pid := filepath.Join(t.TempDir(), "pid")
+	cmd := versionProbeCommand(context.Background(), "/bin/sh")
+	cmd.Args = []string{"sh", "-c", "sleep 600 & echo $! > " + pid}
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(pid); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				_ = syscall.Kill(n, syscall.SIGKILL)
+			}
+		}
+	})
+	if _, err := cmd.Output(); !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("err = %v", err)
 	}
 }

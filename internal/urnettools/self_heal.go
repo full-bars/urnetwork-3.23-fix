@@ -141,10 +141,7 @@ func writeSelfHeal(state string, targetArgs []string) error {
 			return fmt.Errorf("cannot resolve self-heal marker path: $HOME is not set")
 		}
 		markerPath := filepath.Join(home, ".urnetwork", markerName)
-		if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(markerPath, []byte(state+"\n"), 0o644); err != nil {
+		if err := writeHomeFile(home, markerPath, []byte(state+"\n"), 0o644, 0o700); err != nil {
 			return err
 		}
 	}

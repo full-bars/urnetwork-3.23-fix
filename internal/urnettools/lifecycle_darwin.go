@@ -35,9 +35,6 @@ func setAutoStart(p Provider, on bool) error {
 		if dir == "" {
 			return fmt.Errorf("cannot resolve home for LaunchAgents dir")
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
 		plist := filepath.Join(dir, "com.urnetwork.provider.plist")
 		content := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,7 +51,7 @@ func setAutoStart(p Provider, on bool) error {
 </dict>
 </plist>
 `, p.Binary, filepath.Dir(p.Binary))
-		if err := os.WriteFile(plist, []byte(content), 0o644); err != nil {
+		if err := writeHomeFile(filepath.Dir(filepath.Dir(dir)), plist, []byte(content), 0o644, 0o755); err != nil {
 			return err
 		}
 		return launchctlBootstrap(plist)
@@ -91,9 +88,6 @@ func writeUpdateAgent(plist, calendarName string) error {
 	if dir == "" {
 		return fmt.Errorf("cannot resolve home for LaunchAgents dir")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	exe := toolExePath()
 	var calendar string
 	switch calendarName {
@@ -122,7 +116,7 @@ func writeUpdateAgent(plist, calendarName string) error {
 </dict>
 </plist>
 `, exe, calendar)
-	if err := os.WriteFile(plist, []byte(content), 0o644); err != nil {
+	if err := writeHomeFile(filepath.Dir(filepath.Dir(dir)), plist, []byte(content), 0o644, 0o755); err != nil {
 		return err
 	}
 	return launchctlBootstrap(plist)

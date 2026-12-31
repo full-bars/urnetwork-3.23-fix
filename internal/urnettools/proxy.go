@@ -81,6 +81,9 @@ func providerSubcommand(p Provider, args ...string) error {
 		// a uid without an account name still is not root
 		drop = dropToProcessOwner(cmd, p.PID)
 	}
+	if drop == nil && !dropToTreeOwner(cmd, p, runtime.GOOS) {
+		drop = checkRootProcess(p)
+	}
 	if drop != nil {
 		return fmt.Errorf("provider %s: %v", providerLabel(p), drop)
 	}

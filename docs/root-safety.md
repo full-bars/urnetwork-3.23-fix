@@ -11,7 +11,12 @@ rights of the account that owns the directory. New files belong to that account.
 `urnet-tools` runs the provider's `--version` as the owner of the file.
 
 In a directory that only root can change, root replaces a file only when it is a
-provider build, and the new file belongs to root.
+provider build, and the new file belongs to root. A process of root must be a
+provider build as well, because any account can start a setuid program under the
+name `urnetwork`.
+
+macOS does not tell `urnet-tools` which account runs a provider. There, commands
+that start the provider binary run it as the owner of its directory.
 
 "Permission denied" during a root update means that the account may not write its
 own install directory, often after a manual copy with `sudo`. Check who owns the

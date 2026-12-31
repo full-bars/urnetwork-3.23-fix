@@ -22,4 +22,10 @@ func accountRightsHint(err error, _ string, _ *fileAccount) error { return err }
 
 func dropToProcessOwner(*exec.Cmd, int) error { return nil }
 
+func dropToTreeOwner(*exec.Cmd, Provider, string) bool { return false }
+
+func checkRootProcess(Provider) error { return nil }
+
+func installAccount(p Provider, _ *fileAccount) string { return p.User }
+
 func isProviderBuild(string) bool { return true }

@@ -51,7 +51,7 @@ class UninstallLinux(unittest.TestCase):
             (stubs / name).chmod(0o755)
 
         text = UNINSTALLER.read_text()
-        for real, fake in (("/etc/systemd/system", units), ("/var/lib/urnetwork-requests", requests)):
+        for real, fake in (("/etc/systemd/system", units), ("/var/lib/urnetwork-requests", requests), ("/usr/local", root / "local")):
             self.assertIn(real, text)
             text = text.replace(real, str(fake))
         script = root / "uninstall.sh"
@@ -99,6 +99,34 @@ class UninstallLinux(unittest.TestCase):
             self.assertTrue((home / ".local/bin/provider").is_symlink(), "another program's link")
             self.assertEqual((home / ".profile").read_text(), "before\nafter\n")
             self.assertEqual((home / ".zshrc").read_text(), "# == urnetwork-provider start\nunfinished\n")
+
+    def test_the_launchers_and_roots_copy_go_with_their_install(self):
+        def launcher(bin_dir):
+            return f"#!/bin/sh\n# urnet-tools launcher, written by the installer\n# x\nbin='{bin_dir}'\n"
+
+        for case, left in {
+            "ours": ["urnetwork-other"],
+            "another install": ["urlogs", "urnet-tools", "urnetwork-other", "urtop"],
+            "a foreign file": ["urlogs", "urnetwork-other"],
+        }.items():
+            def prepare(home):
+                bin_dir = home.parent / "local/bin"
+                tool = home.parent / "local/libexec/urnetwork/urnet-tools"
+                bin_dir.mkdir(parents=True)
+                tool.parent.mkdir(parents=True)
+                tool.write_text("root's copy")
+                (bin_dir / "urnetwork-other").write_text("not ours")
+                source = "/opt/other/bin" if case == "another install" else home / ".local/share/urnetwork-provider/bin"
+                for name in ("urnet-tools", "urtop", "urlogs"):
+                    (bin_dir / name).write_text(launcher(source))
+                if case == "a foreign file":
+                    (bin_dir / "urlogs").write_text("theirs")
+
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                result, home, _, _ = self.uninstall(Path(tmp), prepare=prepare)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(sorted(p.name for p in (Path(tmp) / "local/bin").iterdir()), left)
+                self.assertEqual((Path(tmp) / "local/libexec/urnetwork").exists(), case == "another install")
 
     def test_a_system_service_that_does_not_stop_keeps_everything(self):
         for name, env in {
