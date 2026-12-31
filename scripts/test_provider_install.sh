@@ -905,6 +905,8 @@ test_openrc_sudo_finalizes_before_start() {
                 echo "$*" >> "$PT_ROOT/prompting"
             fi
             echo "$*" >> "$PT_ROOT/privileged"
+            # an owner change needs root and a real account
+            case "$*" in *own-state*) return 0 ;; esac
             case "$1" in
                 true|chown|rc-update) return 0 ;;
                 id) echo 0 ;;
@@ -954,6 +956,73 @@ test_openrc_root_path_uses_staged_root_tool() {
     rm -rf "$tmpd"
 }
 test_openrc_root_path_uses_staged_root_tool
+
+# The install tree has a urnet-tools too, so the staged links must be made last.
+test_openrc_staged_tool_links_win_over_the_install_tree() {
+    local tmpd
+    tmpd="$(mktemp -d)"
+    mkdir -p "$tmpd/libexec" "$tmpd/install/bin"
+    touch "$tmpd/libexec/urnet-tools" "$tmpd/install/bin/urnet-tools" "$tmpd/install/bin/urnetwork"
+    PT_ROOT="$tmpd" bash -c '
+        . "$URNET_LIB"
+        has_openrc=1
+        HOME="$PT_ROOT/home"
+        id() { if [ "$1" = -u ]; then echo 0; else return 0; fi; }
+        openrc_root_tool_dir="$PT_ROOT/libexec"
+        openrc_root_tool_path="$openrc_root_tool_dir/urnet-tools"
+        eval "real_$(declare -f link_tools_into_dir)"
+        link_tools_into_dir() { [ "$1" != /usr/local/bin ] || set -- "$PT_ROOT/sysbin" "$2"; real_link_tools_into_dir "$@"; }
+        ensure_tools_on_path "$PT_ROOT/install"
+    ' > /dev/null
+    for name in urnet-tools urtop urlogs; do
+        assert_eq "$tmpd/libexec/urnet-tools" "$(readlink "$tmpd/sysbin/$name")" "OpenRC: $name for root is the staged tool"
+    done
+    assert_eq "$tmpd/install/bin/urnetwork" "$(readlink "$tmpd/sysbin/urnetwork")" "OpenRC: urnetwork is linked from the install tree"
+    rm -rf "$tmpd"
+}
+test_openrc_staged_tool_links_win_over_the_install_tree
+
+# Root gets its own tool only from a release that has the command.
+test_root_tool_command_runs_only_when_the_release_has_it() {
+    local tmpd
+    tmpd="$(mktemp -d)"
+    printf '#!/bin/sh\n# knows __root-tool\necho "$*" > "%s/called"\n' "$tmpd" > "$tmpd/urnet-tools"
+    chmod +x "$tmpd/urnet-tools"
+    give_root_its_own_tool "$tmpd"
+    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer asks the tool to set up root's copy"
+    rm "$tmpd/called"
+    give_root_its_own_tool "$tmpd" env RUNNER=1
+    assert_eq "__root-tool" "$(cat "$tmpd/called")" "the installer can run it through sudo"
+    printf '#!/bin/sh\necho called > "%s/old"\n' "$tmpd" > "$tmpd/urnet-tools"
+    give_root_its_own_tool "$tmpd"
+    assert_eq "0" "$([ -e "$tmpd/old" ] && echo 1 || echo 0)" "an older release is not asked"
+    rm -rf "$tmpd"
+}
+test_root_tool_command_runs_only_when_the_release_has_it
+
+test_uninstall_removes_only_its_own_launchers() {
+    path_test_env
+    local mark="# urnet-tools launcher, written by the installer" name
+    mkdir -p "$PT_HOME/sys" "$PT_HOME/libexec"
+    for name in urnet-tools urtop; do
+        printf '#!/bin/sh\n%s\n# x\nbin='"'%s'"'\n' "$mark" "$PT_INSTALL/bin" > "$PT_HOME/sys/$name"
+    done
+    printf 'theirs\n' > "$PT_HOME/sys/urlogs"
+    touch "$PT_HOME/libexec/urnet-tools"
+    (
+        HOME="$PT_HOME"
+        tool_launcher_dir="$PT_HOME/sys"
+        openrc_root_tool_dir="$PT_HOME/libexec"
+        remove_tool_links "$PT_HOME/other"
+        [ -e "$PT_HOME/sys/urnet-tools" ] && [ -e "$PT_HOME/libexec/urnet-tools" ] && touch "$PT_HOME/kept"
+        remove_tool_links "$PT_INSTALL"
+    )
+    assert_eq "1" "$([ -e "$PT_HOME/kept" ] && echo 1 || echo 0)" "uninstalling another install keeps the launchers and root's copy"
+    assert_eq "urlogs" "$(ls "$PT_HOME/sys")" "our launchers are removed and a foreign file stays"
+    assert_eq "0" "$([ -e "$PT_HOME/libexec" ] && echo 1 || echo 0)" "root's copy goes with the last launcher"
+    rm -rf "$PT_HOME"
+}
+test_uninstall_removes_only_its_own_launchers
 
 # B2 (counter-case): on systemd, or when no staged copy exists, the link must
 # still point into the install tree. Guards against the OpenRC redirect
@@ -1071,7 +1140,7 @@ test_openrc_refuses_symlinked_state_dir() {
         "a symlinked state dir tells the operator how to recover"
     assert_eq "0" "$(echo "$out" | grep -c 'chown the target yourself')" \
         "the refusal gives no chown advice that cannot work"
-    assert_eq "0" "$(grep -c "chown testuser $tmpd/home/.urnetwork" "$tmpd/privileged" 2>/dev/null || true)" \
+    assert_eq "0" "$(grep -c "own-state testuser" "$tmpd/privileged" 2>/dev/null || true)" \
         "ownership is never changed through the planted symlink"
     rm -rf "$tmpd"
 }
@@ -1101,7 +1170,7 @@ test_openrc_follows_inhome_state_dir_symlink() {
         ' 2>&1)"
     assert_eq "0" "$(echo "$out" | grep -c 'refusing to change ownership through it')" \
         "an in-home relocation is not treated as a planted symlink"
-    assert_eq "1" "$(grep -c "chown testuser $tmpd/home/statedata" "$tmpd/privileged" 2>/dev/null || echo 0)" \
+    assert_eq "1" "$(grep -c "own-state testuser $tmpd/home $tmpd/home/statedata" "$tmpd/privileged" 2>/dev/null || echo 0)" \
         "the in-home target is chowned to the service user"
     rm -rf "$tmpd"
 }

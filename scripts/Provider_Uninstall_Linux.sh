@@ -155,6 +155,30 @@ for link_dir in "$HOME/.local/bin" /usr/local/bin; do
     done
 done
 
+# the launchers that start root's own copy of urnet-tools. Those of another
+# installation stay, and root's copy with them.
+keep_root_tool=1
+for name in urnet-tools urtop urlogs; do
+    link="/usr/local/bin/$name"
+    [ -f "$link" ] && [ ! -L "$link" ] && grep -qxF "# urnet-tools launcher, written by the installer" "$link" 2>/dev/null || continue
+    if ! grep -qxF "bin='${install_path%/}/bin'" "$link"; then
+	keep_root_tool=1
+	break
+    fi
+    keep_root_tool=0
+    rm -f "$link" 2>/dev/null || sudo -n rm -f "$link" 2>/dev/null || {
+	keep_root_tool=1
+	echo "$me: warning: could not remove '$link'. Remove it with: sudo rm '$link'" >&2
+	break
+    }
+done
+if [ "$keep_root_tool" -eq 0 ]; then
+    link=/usr/local/libexec/urnetwork/urnet-tools
+    rm -f "$link" 2>/dev/null || sudo -n rm -f "$link" 2>/dev/null ||
+	echo "$me: warning: could not remove '$link'. Remove it with: sudo rm '$link'" >&2
+    rmdir "${link%/*}" 2>/dev/null || sudo -n rmdir "${link%/*}" 2>/dev/null || true
+fi
+
 echo "$me: Removing '$install_path'"
 rm -r "$install_path"
 
