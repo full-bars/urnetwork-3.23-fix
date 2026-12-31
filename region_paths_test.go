@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,8 @@ func init() {
 func TestRegionKeepsThePlainWebsocketDial(t *testing.T) {
 	setTestIngressCountry(t, "")
 	called := false
-	owned := &DialContextSettings{DialContext: func(context.Context, string, string) (net.Conn, error) { called = true; return nil, errTestRefused }}
+	spy := func(context.Context, string, string) (net.Conn, error) { called = true; return nil, errTestRefused }
+	owned := &DialContextSettings{DialContext: spy}
 	for _, injected := range []*DialContextSettings{nil, owned} {
 		settings := DefaultClientStrategySettings()
 		settings.SetPlatformNames("https://api.other.example")
@@ -30,6 +32,11 @@ func TestRegionKeepsThePlainWebsocketDial(t *testing.T) {
 		wrapped, _ := clientStrategySettingsWithInternalDoh(settings)
 		if wrapped.DialContextSettings == nil || wrapped.regionOnlyDial != (injected == nil) {
 			t.Fatalf("injected=%t regionOnlyDial=%t", injected != nil, wrapped.regionOnlyDial)
+		}
+		if injected == nil {
+			// Replace the region-only wrapper dial with a spy so the test
+			// fails if WsDialer forgets to check regionOnlyDial.
+			wrapped.DialContextSettings.DialContext = spy
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -44,19 +51,69 @@ func TestRegionKeepsThePlainWebsocketDial(t *testing.T) {
 // A source that is removed while a read of it runs cannot store its old value.
 func TestIngressSourceRemovalIsFinal(t *testing.T) {
 	setTestIngressCountry(t, "")
-	reading, release, removed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	reading, release := make(chan struct{}), make(chan struct{})
+	done, removing, removed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	SetIngressSource(func() string { close(reading); <-release; return "" })
-	go IngressCountryCode()
+	go func() {
+		defer close(done)
+		IngressCountryCode()
+	}()
 	<-reading
 	go func() {
 		defer close(removed)
+		close(removing)
 		SetIngressSource(nil)
 		SetIngressCountryCode("ir")
 	}()
+	<-removing
+	runtime.Gosched()
+	select {
+	case <-removed:
+		t.Fatal("SetIngressSource returned while a read was still running")
+	default:
+	}
 	close(release)
+	<-done
 	<-removed
 	if code := IngressCountryCode(); code != "ir" {
 		t.Fatalf("region %q", code)
+	}
+}
+
+// A hello probe keeps its Authorization header when no relay directory is in use.
+func TestRegionHelloKeepsAuthWithoutExtenderDirectory(t *testing.T) {
+	settings := DefaultClientStrategySettings()
+	settings.ExtenderFallback = NewExtenderFallback(nil)
+	strategy := NewClientStrategy(t.Context(), settings)
+	defer strategy.Close()
+	if strategy.usesExtenderDirectory() {
+		t.Fatal("unexpected extender directory")
+	}
+	var gotAuth atomic.Value
+	for d := range strategy.dialerWeights() {
+		d.Update(t.Context(), errTestRefused, 0)
+		d.HttpClient().Transport = dohRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == "GET" && req.URL.Path == "/hello" {
+				gotAuth.Store(req.Header.Get("Authorization"))
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
+		})
+	}
+	req, err := http.NewRequestWithContext(WithSinglePostAttempt(t.Context()), "POST", "https://192.0.2.1/network/auth-client", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer keep-me")
+	hello, err := http.NewRequestWithContext(req.Context(), "GET", "https://192.0.2.1/hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello.Header.Set("Authorization", "Bearer keep-me")
+	if _, err := strategy.HttpSerial(req, hello); err != nil {
+		t.Fatal(err)
+	}
+	if auth, _ := gotAuth.Load().(string); auth != "Bearer keep-me" {
+		t.Fatalf("hello Authorization = %q, want Bearer keep-me", auth)
 	}
 }
 
