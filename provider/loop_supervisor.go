@@ -184,6 +184,29 @@ func superviseLoop(ctx context.Context, name string, fn func(), onFail func()) {
 	}
 }
 
+// restartOnPanic runs fn, and starts it again with backoff only if it
+// panicked. It is for a worker whose normal return means it is done, which
+// superviseLoop would treat as a failure.
+func restartOnPanic(ctx context.Context, name string, fn func()) {
+	var backoff time.Duration
+	for {
+		started := time.Now()
+		panicked := true
+		connect.HandleError(func() {
+			fn()
+			panicked = false
+		})
+		if !panicked || ctx.Err() != nil {
+			return
+		}
+		backoff = nextLoopBackoff(backoff, time.Since(started))
+		tlog("[proxy][supervisor] %s panicked, restarting in %s\n", name, backoff)
+		if !loopSleep(ctx, backoff) || ctx.Err() != nil {
+			return
+		}
+	}
+}
+
 // supervisedLoopMetrics renders the per-loop Prometheus series.
 func supervisedLoopMetrics() string {
 	loopStatusMu.Lock()

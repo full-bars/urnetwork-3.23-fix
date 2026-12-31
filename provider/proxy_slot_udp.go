@@ -319,7 +319,7 @@ func newProxySlotUdp(
 		verdict := cached.Status
 		slotUdp.openCircuit(nil, cause, &verdict)
 	}
-	go slotUdp.run()
+	go connect.HandleError(slotUdp.run)
 	return slotUdp
 }
 

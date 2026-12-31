@@ -4885,27 +4885,35 @@ func provide(opts docopt.Opts) {
 						globalExtenderManager.ActivationTokenChanged()
 					}
 				}
+				watcherConfig := proxyJWTWatcherConfig{
+					Replacement: replaced,
+					OnRenewed:   onRenewed,
+					IdentityKey: identityKey,
+					ClientID:    clientId,
+					CurrentJWT:  byClientJwt,
+					// Recompute on every renewal instead of reusing the startup value:
+					// providerDescription re-resolves the node-name override and public
+					// IP each call, so a runtime `urnet-tools rename`/show-ip change
+					// reaches the server on the next hourly/401 renewal, not just mint.
+					DescribeFn:     func() string { return providerDescription(nodeName) },
+					ApiURL:         apiUrl,
+					ClientStrategy: clientStrategy,
+					OOB:            clientOob,
+					Transport:      platformTransport,
+					RenewNow:       renewNow,
+					Refused:        refused,
+					ProxyIndex:     proxyIndex,
+					InstanceId:     instanceId,
+				}
+				// A panic here would end the process, and a watcher that is not
+				// started again leaves the slot's token to expire.
 				workers.Go(func() {
-					runProxyJWTWatcher(proxyCtx, proxyJWTWatcherConfig{
-						Replacement: replaced,
-						OnRenewed:   onRenewed,
-						IdentityKey: identityKey,
-						ClientID:    clientId,
-						CurrentJWT:  byClientJwt,
-						Description: providerDescription(nodeName),
-						// Recompute on every renewal instead of reusing the startup value:
-						// providerDescription re-resolves the node-name override and public
-						// IP each call, so a runtime `urnet-tools rename`/show-ip change
-						// reaches the server on the next hourly/401 renewal, not just mint.
-						DescribeFn:     func() string { return providerDescription(nodeName) },
-						ApiURL:         apiUrl,
-						ClientStrategy: clientStrategy,
-						OOB:            clientOob,
-						Transport:      platformTransport,
-						RenewNow:       renewNow,
-						Refused:        refused,
-						ProxyIndex:     proxyIndex,
-						InstanceId:     instanceId,
+					restartOnPanic(proxyCtx, "jwt_watcher", func() {
+						cfg := watcherConfig
+						cfg.Description = providerDescription(nodeName)
+						// a restart reads the stored token, which may be newer
+						watcherConfig.CurrentJWT = ""
+						runProxyJWTWatcher(proxyCtx, cfg)
 					})
 				})
 

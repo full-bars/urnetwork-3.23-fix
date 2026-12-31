@@ -228,7 +228,8 @@ func serveControlListener(ln net.Listener, state *controlState) {
 			continue
 		}
 		acceptBackoff = 0
-		go handleControlConn(conn, state)
+		// a panic in a command handler ends that connection, not the provider
+		go connect.HandleError(func() { handleControlConn(conn, state) })
 	}
 }
 
