@@ -34,6 +34,8 @@ Each listed operator gets one child provider, started from this binary with the 
 
 The network token the supervisor watches is `operators/<domain>/.urnetwork/jwt`. An operator without that token is reported as `awaiting auth`, gets no child, and is rechecked every 5 minutes, so it starts as soon as its token is written.
 
+A `connection-region` set on the base install covers every operator that has none of its own, without a restart. `connection-recovery` does not carry over. Set it for one operator with `--state-dir ~/.urnetwork/operators/<domain>/.urnetwork`.
+
 `--operators-refresh` sets how often the list is refetched: a Go duration of at least 1m, default 1h. `--api_url` is refused with `--all-operators`, because every operator's URLs come from the list.
 
 ## The trust model of the list

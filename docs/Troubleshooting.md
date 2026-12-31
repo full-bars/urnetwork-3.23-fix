@@ -290,12 +290,13 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 
 ### The direct connection is offline
 
-Check your internet connection and system clock first. Look at the proxy count separately. Working proxy slots can still carry traffic.
+The platform may be down, so wait a few minutes first. Then check your internet connection, firewall and system clock. Look at the proxy count separately. Working proxy slots can still carry traffic.
 
-- **No usable platform address over encrypted DNS.** Try `urnet-tools set dns-servers https://<ip>/dns-query` with a service you trust. It sees your public address and the names you ask for. Built-in services may also be asked. Turning the region off can expose those names to your network.
+- **No usable platform address over encrypted DNS.** Try `urnet-tools set dns-servers https://<ip>/dns-query` with a service you trust. It sees your public address and the names you ask for. Built-in services may also be asked. If your network blocks encrypted DNS, `urnet-tools set connection-region off` allows plain DNS again. Your network can then read the platform names you look up.
 - **Sign-in failed.** If you trust a relay, `urnet-tools set connection-recovery on` lets it carry sign-in and API requests. It sees your public address and the platform. HTTPS protects your login. Your network can see both direct and relay attempts. They can overlap.
 - **No relay is known.** Use a trusted list with `urnet-tools set extender-seed-mirrors <url>`. This separately permits list requests even with recovery off. The list service sees your address and request.
-- **Sign-in worked but traffic is down.** Check firewall rules or try another network you trust. That network sees the platform address and may see its name. A sign-in relay cannot fix this.
+- **`provider auth` gets no answer.** The command prints the same kind of steps. It never uses a relay. If the platform is blocked, sign in from another network you trust.
+- **Sign-in worked but traffic is down.** Wait a few minutes. Then check firewall rules or try another network you trust. That network sees the platform address and may see its name. A sign-in relay cannot fix this.
 
 ### The log says secure DNS keeps failing
 

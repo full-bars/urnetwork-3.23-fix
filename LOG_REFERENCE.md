@@ -592,14 +592,18 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 ⚠️ [control] dns_servers: with a connection region set, 1 plain DNS address(es) and 0 DoH url(s) with a host name are ignored for platform names. Use a DoH url with an IP address, such as https://<ip>/dns-query
 ⚙️ [control] applied connection_recovery: on. When the direct connection fails, sign-in and API requests may go through a relay. The relay sees this machine's public address and that it contacts the platform.
 ⚙️ [control] applied connection_recovery: off. API requests use the direct connection only.
-📴 [net] This node cannot get online. Sign-in to the platform timed out.
-📴 [net] Try 1: urnet-tools set connection-region <code>, if this machine is in one of these countries: cn, ir, kz, ru
-📴 [net]        What it reveals: The encrypted DNS servers learn the platform's names. Your network still sees which addresses you contact.
+⚠️ [control] connection_recovery: no relay is known yet, so it cannot help now. The provider learns relays while it is online, or from a list you trust: urnet-tools set extender-seed-mirrors <url>. The list service sees your public address and the request.
+⚠️ [control] connection_recovery: a queued change could not be read (<cause>), so it is off now.
+⚠️ [control] connection_recovery stays off until a restart, because it could not be turned off without the control socket.
+⚠️ [control] connection_region cannot be read, so platform names use encrypted DNS only. Set it again: urnet-tools set connection-region <code>|off. If this message returns, check provider_state.json and pending_overrides.json.
+📴 [net] The direct connection is offline. Sign-in to the platform failed. The platform may be down, or your network may block it.
+📴 [net] Try 1: Wait a few minutes first. Then check your internet connection, firewall and system clock.
+📴 [net]        What it reveals: Nothing new.
 ✅ [net] the direct connection to the platform is back.
 ```
 
 - The log does not name the country. `urnet-tools diag` shows the setting as `(set)`.
-- The `📴` lines show once for an outage: after 3 direct sign-ins that time out, or after 5 minutes with no direct platform connection. They do not repeat on a retry. A step that is already in force is left out. `urnet-tools status` and `top` show the notice until the connection is back.
+- The `📴` lines show once for an outage: after 3 direct sign-ins in a row that fail, or after 5 minutes with no direct platform connection. They do not repeat on a retry. A step that is already in force is left out. `urnet-tools status` and `top` show the notice until the connection is back.
 - A client limit hold is an answer from the platform, so it does not count as an outage.
 
 ## Secure DNS (`dns_servers` and `dns_backup` keys)
