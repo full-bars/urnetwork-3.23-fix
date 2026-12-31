@@ -95,8 +95,8 @@ if grep -q "exit code: 0" "$out/login.log"; then
 else
     ok "failure never logs a fake exit code 0"
 fi
-grep -qi "PANIC: RUNTIME ERROR" "$out/login.log" \
-    && ok "panic line is uppercased into the failure log" \
+grep -Fq "PANIC: [redacted]" "$out/login.log" \
+    && ok "panic is reported without its payload" \
     || bad "panic line missing from the failure log"
 
 # 2. Success path: JWT written and verified, loop returns 0.

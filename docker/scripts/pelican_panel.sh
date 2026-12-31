@@ -163,7 +163,11 @@ func_do_login() {
         # shared login loop in provider_common.sh).
         AUTH_EXIT_CODE=0
         AUTH_OUTPUT=$("$PROVIDER_BIN" auth --user_auth="$USER_AUTH" --password="$PASSWORD" -f 2>&1) || AUTH_EXIT_CODE=$?
-        PANIC_LINE=$(echo "$AUTH_OUTPUT" | grep -E '^panic:' || true)
+        # Panic values can contain credentials. Discard them before either log.
+        if printf '%s\n' "$AUTH_OUTPUT" | grep '^panic:' >/dev/null; then
+            AUTH_OUTPUT='PANIC: [redacted]'
+            log "[ERROR] $AUTH_OUTPUT" >&2
+        fi
         
         if [ "${DEBUG:-false}" = "true" ]; then
             if [ -n "$USER_AUTH" ]; then user_auth_set=yes; else user_auth_set=no; fi
@@ -209,7 +213,6 @@ func_do_login() {
         else
             # Authentication failed - output exit code and auth output
             log "[ERROR] Authentication failed (exit code: $AUTH_EXIT_CODE)" >&2
-			log "[ERROR] $(echo "$PANIC_LINE" | tr '[:lower:]' '[:upper:]')" >&2
             log "[INFO] Will retry authentication in 5 minutes (300 seconds)..."
             func_sleep 300
         fi
