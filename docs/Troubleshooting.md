@@ -288,6 +288,17 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 
 ## Network and IPv6
 
+### The status says this node cannot get online
+
+`urnet-tools status`, `top` and the log say what failed and which settings to try. The log says it once for each outage. Each step names what it reveals and to whom.
+
+- **Connection region:** `urnet-tools set connection-region <cn|ir|kz|ru>` if the machine is in one of these countries. The platform's names then use encrypted DNS only.
+- **Your own encrypted DNS server:** `urnet-tools set dns-servers https://<ip>/dns-query`. That server learns the platform's names and your address.
+- **Recovery through a relay:** `urnet-tools set connection-recovery on`. The relay learns your public address and that you contact the platform. It carries sign-in and API requests only. Traffic still needs the direct connection.
+- **A relay list address:** `urnet-tools set extender-seed-mirrors <url>`. It helps when the provider knows no relay. The server at that address learns that you asked.
+
+None of these hides the provider from your network.
+
 ### The log says secure DNS keeps failing
 
 `[doh]secure DNS keeps failing` means that no DoH server responded for 5 names in a row, and plain DNS answered them. The network can read and change plain DNS. The provider keeps running.

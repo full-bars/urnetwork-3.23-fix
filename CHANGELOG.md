@@ -43,10 +43,11 @@
 - **Proxy health metrics use live health.** `urnet_proxy_health` puts a proxy that was up only in the saved state under `last_known_up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and not reached yet.
 - **A "TLS only" count.** Peers served without end to end encryption, for example apps with post-quantum turned off, were in neither the post-quantum nor the classical count. The `[lifetime]` line now shows `tls-only=`, and `/metrics` has `urnet_peers_tls_only_total` and `urnet_lifetime_peers_tls_only_total`. It counts peers, not sessions, when a peer leaves.
 
-### Connection region and extender fallback
+### Connection region and recovery
 
-- **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH, with the region's DoH servers ahead of the defaults (cn, ru). If every encrypted server fails, plain DNS is asked, using the region's plain servers. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
-- **The provider's own API requests can go through an extender** when a direct connection fails. Proxy slots, platform transports and the extender activation do not change.
+- **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH only, with the region's DoH servers ahead of the defaults (cn, ru). There is no plain DNS fallback, and plain servers in `dns_servers` are ignored for these names with a warning. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
+- **New `connection_recovery` setting.** `urnet-tools set connection-recovery on` lets sign-in and API requests go through an extender when a direct connection fails. Off by default. The tool first says what a relay learns. Turning it off ends such requests at once. Proxy slots, platform transports and the extender activation never use it.
+- **A node that cannot get online says so.** The log (once for an outage), `urnet-tools status` and `top` say what failed, which settings to try and what each one reveals.
 - **Regional DNS lists follow upstream connect.** `ir` is Shecan and Electro. `kz` is Cloudflare and Quad9 (was Google). `ru` uses NSDI's recursive resolvers. `tr` and `tm` have no list.
 
 ### Extender

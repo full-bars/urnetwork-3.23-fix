@@ -584,16 +584,23 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 - A dial whose tls configuration the Chrome hello cannot carry exactly keeps Go's hello even with `tls_hello on`, and logs nothing: a client certificate, an ECH configuration, a restricted cipher, group or version set, or an `h2` offer on a net/http before Go 1.27.
 - The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello go` (or `off`) is a real value, not a clear, so a box that was switched to Go's hello keeps it across a restart, even when its unit sets `URNETWORK_TLS_HELLO=chrome`. Only a socket `clear` returns it to the environment setting.
 
-## Connection region (`connection_region` key)
+## Connection region and recovery (`connection_region` and `connection_recovery` keys)
 
 ```text
-⚙️ [control] applied connection_region: set. Platform names now use DNS over HTTPS. This does not hide the provider.
+⚙️ [control] applied connection_region: set. Platform names now use DNS over HTTPS only, with no plain DNS. This does not hide the provider.
 ⚙️ [control] applied connection_region: off
-💡 [net] cannot reach the platform. If this machine is in one of these countries (cn, ir, kz, ru), try: urnet-tools set connection-region <code>. It does not hide the provider.
+⚠️ [control] dns_servers: with a connection region set, 1 plain DNS address(es) and 0 DoH url(s) with a host name are ignored for platform names. Use a DoH url with an IP address, such as https://<ip>/dns-query
+⚙️ [control] applied connection_recovery: on. When the direct connection fails, sign-in and API requests may go through a relay. The relay sees this machine's public address and that it contacts the platform.
+⚙️ [control] applied connection_recovery: off. API requests use the direct connection only.
+📴 [net] This node cannot get online. Sign-in to the platform timed out.
+📴 [net] Try 1: urnet-tools set connection-region <code>, if this machine is in one of these countries: cn, ir, kz, ru
+📴 [net]        What it reveals: The encrypted DNS servers learn the platform's names. Your network still sees which addresses you contact.
+✅ [net] the direct connection to the platform is back.
 ```
 
 - The log does not name the country. `urnet-tools diag` shows the setting as `(set)`.
-- The `💡` line shows only when no region is set. It shows when the direct slot has had no platform connection for 5 minutes, or when a direct sign-in times out. It shows at most once in 6 hours.
+- The `📴` lines show once for an outage: after 3 direct sign-ins that time out, or after 5 minutes with no direct platform connection. They do not repeat on a retry. A step that is already in force is left out. `urnet-tools status` and `top` show the notice until the connection is back.
+- A client limit hold is an answer from the platform, so it does not count as an outage.
 
 ## Secure DNS (`dns_servers` and `dns_backup` keys)
 
