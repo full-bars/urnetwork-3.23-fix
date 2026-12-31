@@ -241,7 +241,9 @@ func (self *ClientStrategy) probeDialers(ctx context.Context, probe dialProbe) i
 	}
 	dialers := make([]*clientDialer, 0, len(self.dialers))
 	for dialer := range self.dialers {
-		dialers = append(dialers, dialer)
+		if !dialer.fromDirectory {
+			dialers = append(dialers, dialer)
+		}
 	}
 	self.mutex.Unlock()
 	// a stable order keeps the probe sequence predictable in logs and tests

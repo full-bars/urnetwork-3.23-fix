@@ -210,6 +210,8 @@ func dialAddrRandomFromContext(ctx context.Context) dialAddrRandom {
 // callers pass dialResolver(custom) so the platform's egress-bound resolver is
 // used while this process provides a tunnel.
 func resolveDialAddrs(ctx context.Context, resolver *net.Resolver, network string, host string) ([]netip.Addr, error) {
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	if platformNameEncryptedOnly(host) {
 		return lookupPlatformNameEncrypted(ctx, network, host)
 	}
@@ -247,6 +249,9 @@ func resolveDohDialAddrs(ctx context.Context, cache *DohCache, network string, h
 	for _, recordType := range recordTypes {
 		go func() {
 			addrs, authoritative := cache.QueryResult(ctx, recordType, host)
+			if ctx.Err() == nil {
+				noteLookupResult(ctx, host, len(dialAddrsMatchNetwork(network, addrs)) > 0)
+			}
 			results <- dohDialQueryResult{addrs: addrs, authoritative: authoritative}
 		}()
 	}
@@ -293,6 +298,9 @@ func resolveFirstDohDialAddrs(ctx context.Context, cache *DohCache, network stri
 		go func() {
 			defer queryWorkers.Done()
 			addrs, authoritative := cache.QueryResult(queryCtx, recordType, host)
+			if queryCtx.Err() == nil {
+				noteLookupResult(ctx, host, len(dialAddrsMatchNetwork(network, addrs)) > 0)
+			}
 			results <- dohDialQueryResult{addrs: addrs, authoritative: authoritative}
 		}()
 	}
@@ -368,6 +376,9 @@ func dialDohAddrsRace(
 		go func() {
 			defer queryWorkers.Done()
 			addrs, authoritative := cache.QueryResult(raceCtx, recordType, host)
+			if raceCtx.Err() == nil {
+				noteLookupResult(ctx, host, len(dialAddrsMatchNetwork(network, addrs)) > 0)
+			}
 			addrs = dialAddrsMatchNetwork(network, addrs)
 			if observer != nil && 0 < len(addrs) && raceCtx.Err() == nil {
 				observer(TunDialDnsAnswered)

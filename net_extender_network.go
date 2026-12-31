@@ -1037,6 +1037,8 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 	ctx context.Context,
 	name string,
 ) ([]string, error) {
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	dohSettings, systemFallback := self.bootstrapResolution()
 	if dohSettings != nil {
 		dohCtx, cancel := bootstrapDohContext(ctx, systemFallback)
@@ -1046,6 +1048,12 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 		if 0 < len(txts) {
 			return txts, nil
 		}
+	}
+	if IngressCountryCode() != "" {
+		return nil, errPlainDnsRefused
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !systemFallback {
 		return nil, errExtenderBootstrapNoProxiedAnswer

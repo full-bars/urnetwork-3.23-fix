@@ -418,6 +418,11 @@ func planControlOverlay(dir string, applied *controlAppliedClaims) controlOverla
 		plan.StopPath = queuePath
 		return plan
 	}
+	if ops == nil {
+		plan.StopErr = fmt.Errorf("invalid %s", controlQueueFile)
+		plan.StopPath = queuePath
+		return plan
+	}
 	plan.Batches = append(plan.Batches, controlPlannedBatch{Ops: ops})
 	return plan
 }
@@ -470,6 +475,9 @@ func readControlClaimOps(path string) ([]pendingOp, error) {
 	var ops []pendingOp
 	if err := json.Unmarshal(data, &ops); err != nil {
 		return nil, err
+	}
+	if ops == nil {
+		return nil, fmt.Errorf("invalid claimed settings")
 	}
 	return ops, nil
 }

@@ -226,6 +226,8 @@ func (self *ExtenderNetworkClient) resolveDnsProgress(
 	name string,
 	publish func([]netip.Addr),
 ) ([]netip.Addr, error) {
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	dohSettings, systemFallback := self.bootstrapResolution()
 	var ips []netip.Addr
 	seen := map[netip.Addr]bool{}
@@ -294,6 +296,12 @@ func (self *ExtenderNetworkClient) resolveDnsProgress(
 	}
 	if 0 < len(ips) {
 		return ips, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if IngressCountryCode() != "" {
+		return nil, errPlainDnsRefused
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

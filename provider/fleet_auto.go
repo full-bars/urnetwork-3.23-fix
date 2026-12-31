@@ -881,6 +881,7 @@ func providerFleetPinnedApiUrl(operatorDir string) (string, error) {
 	if err := json.Unmarshal(raw, &pinned); err != nil || pinned.ApiUrl == "" || pinned.ConnectUrl == "" {
 		return "", fmt.Errorf("the endpoint pin %s is unreadable", path)
 	}
+	connect.ProtectPlatformNames(pinned.ApiUrl, pinned.ConnectUrl)
 	return pinned.ApiUrl, nil
 }
 
@@ -1052,7 +1053,7 @@ func fleetLeave(opts docopt.Opts, stdout io.Writer) error {
 func fleetLeaveSlot(apiUrl string, seed []byte, slot *providerFleetSlot) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), providerFleetLeaveTimeout)
 	defer cancel()
-	strategySettings := connect.DefaultClientStrategySettings()
+	strategySettings := providerClientStrategySettings(apiUrl)
 	strategySettings.ProxySettings = slot.proxySettings
 	strategy := connect.NewClientStrategy(ctx, strategySettings)
 	defer strategy.Close()

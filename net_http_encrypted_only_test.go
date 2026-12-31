@@ -182,11 +182,12 @@ func TestNoRegionKeepsTheHostResolver(t *testing.T) {
 	ProtectPlatformNames("https://api.other.example")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
+	ctx, failing := WithPlatformLookupReport(ctx)
 	LookupPlatformNetIP(ctx, "ip4", "api.other.example")
 	if plain, doh := recorder.counts(); len(plain) == 0 || len(doh) != 0 {
 		t.Fatalf("plain=%v doh=%v", plain, doh)
 	}
-	if PlatformLookupFailing() {
+	if failing() {
 		t.Error("a lookup failure is reported with no region")
 	}
 }
@@ -213,18 +214,22 @@ func TestRegionPickedDuringALookup(t *testing.T) {
 	}
 }
 
-func TestPlatformLookupFailingFollowsTheLastLookup(t *testing.T) {
+func TestPlatformLookupReport(t *testing.T) {
 	newTestDnsRecorder(t)
 	setTestIngressCountry(t, "kz")
-	t.Cleanup(func() { notePlatformLookup(true) })
-	notePlatformLookup(true)
-	LookupPlatformNetIP(t.Context(), "ip", "api.bringyour.com")
-	if !PlatformLookupFailing() {
-		t.Fatal("not reported")
+	ctx, failing := WithPlatformLookupReport(t.Context())
+	LookupPlatformNetIP(ctx, "ip", "api.bringyour.com")
+	if !failing() {
+		t.Fatal("missing failure")
 	}
-	SetIngressCountryCode("")
-	if PlatformLookupFailing() {
-		t.Fatal("reported with no region")
+	noteLookupResult(ctx, "mirror.invalid", true)
+	if !failing() {
+		t.Fatal("mirror masked failure")
+	}
+	noteLookupResult(ctx, "api.bringyour.com", true)
+	noteLookupResult(ctx, "api.bringyour.com", false)
+	if failing() {
+		t.Fatal("one usable family suffices")
 	}
 }
 

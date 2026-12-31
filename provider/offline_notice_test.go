@@ -46,7 +46,7 @@ func TestOfflineNoticeOncePerOutage(t *testing.T) {
 	for range 50 {
 		n.now = n.now.Add(time.Hour)
 		n.observe(false)
-		n.signInFailed()
+		n.failedAttempt(false)
 	}
 	if len(n.lines) != first {
 		t.Fatalf("repeated: %v", n.lines[first:])
@@ -72,7 +72,7 @@ func TestOfflineNoticeAfterFailedSignIns(t *testing.T) {
 		if n.report() != nil {
 			t.Fatalf("told after %d sign-ins", i)
 		}
-		n.signInFailed()
+		n.failedAttempt(false)
 	}
 	report := n.report()
 	if report == nil || !strings.Contains(report.Problem, "Sign-in") {
@@ -92,23 +92,26 @@ func TestOfflineNoticeAfterFailedSignIns(t *testing.T) {
 // names the region that is set.
 func TestOfflineNoticeSteps(t *testing.T) {
 	keys := map[string]string{
+		"check":    "Check your internet",
 		"region":   "set connection-region",
 		"resolver": "set dns-servers",
 		"recovery": "set connection-recovery on",
 		"seed":     "set extender-seed-mirrors",
 	}
 	for _, test := range []struct {
-		facts   offlineFacts
-		problem string
-		want    []string
+		facts     offlineFacts
+		dnsFailed bool
+		problem   string
+		want      []string
 	}{
-		{offlineFacts{}, "carries traffic", []string{"region", "resolver", "recovery", "seed"}},
-		{offlineFacts{regionSet: true, lookupFailing: true}, "encrypted DNS", []string{"resolver", "recovery", "seed"}},
-		{offlineFacts{regionSet: true, recoveryOn: true}, "carries traffic", []string{"seed"}},
-		{offlineFacts{regionSet: true, recoveryOn: true, mirrorsSet: true}, "carries traffic", nil},
+		{offlineFacts{}, false, "Sign-in", []string{"check", "region", "resolver", "recovery", "seed"}},
+		{offlineFacts{regionSet: true, onlineProxies: 1}, true, "encrypted DNS", []string{"check", "resolver", "recovery", "seed"}},
+		{offlineFacts{regionSet: true, recoveryOn: true}, false, "Sign-in", []string{"check", "seed"}},
+		{offlineFacts{regionSet: true, recoveryOn: true, mirrorsSet: true}, false, "Sign-in", []string{"check"}},
 	} {
 		n := newTestOfflineNotice()
 		n.facts = test.facts
+		n.dnsFailed = test.dnsFailed
 		n.observe(false)
 		n.now = n.now.Add(offlineNoticeAfter)
 		n.observe(false)

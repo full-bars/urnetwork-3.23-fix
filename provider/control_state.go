@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -150,6 +151,7 @@ type controlState struct {
 	// order these, because the socket transaction can finish before the merge
 	// reads the queue.
 	serveGate sync.RWMutex
+	handoff   bool // protected by serveGate
 	// shutdownFn, when non-nil, triggers the same graceful shutdown path
 	// as SIGTERM: cancel the main context so all goroutines drain, then
 	// the deferred flushRetentionEvents / cleanupControlSocket run. Set by
@@ -535,13 +537,16 @@ func loadControlState() (*controlState, error) {
 		}
 		return nil, err
 	}
-	if len(data) == 0 {
-		return s, nil
+	if len(data) == 0 || strings.TrimSpace(string(data)) == "null" {
+		return nil, fmt.Errorf("invalid provider_state.json")
 	}
 
 	// Try v2 envelope first (detected by "version" field).
 	var envelope controlStateEnvelope
 	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Version > 0 {
+		if envelope.Values == nil {
+			return nil, fmt.Errorf("provider_state.json has no values map")
+		}
 		s.appliedClaims = envelope.AppliedClaims
 		s.superseded = envelope.Superseded
 		s.supersededKeys = envelope.SupersededKeys

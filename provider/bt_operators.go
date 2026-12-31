@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -107,10 +108,19 @@ func readOperatorJwt(path string) (string, error) {
 	return token, nil
 }
 
+func operatorListClient(endpoint string) *http.Client {
+	if endpoint == "" {
+		endpoint = operatorlist.DefaultUrl
+	}
+	return platformHTTPClient(endpoint)
+}
+
 // One fetch of the list, or the cached copy when the fetch fails.
 func loadOperatorList(ctx context.Context, opts docopt.Opts, base string) (*operatorlist.Snapshot, error) {
 	operatorsUrl, _ := opts.String("--operators-url")
-	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog})
+	client := operatorListClient(operatorsUrl)
+	defer client.CloseIdleConnections()
+	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, Client: client, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog})
 }
 
 // The frozen grammar leaves --api_url in the --all-operators pattern; it has
@@ -164,7 +174,8 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 	if settings.executable, err = os.Executable(); err != nil {
 		return operatorSupervisorSettings{}, operatorlist.RefreshSettings{}, err
 	}
-	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog}
+	client := operatorListClient(operatorsUrl)
+	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Client: client, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog}
 	return settings, listSettings, nil
 }
 
@@ -182,6 +193,8 @@ func provideAllOperatorsCmd(opts docopt.Opts) {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)
 		os.Exit(1)
 	}
+	defer listSettings.Client.CloseIdleConnections()
+	connect.SetIngressSource(standaloneRegion)
 	supervisor := newOperatorSupervisor(settings, defaultOperatorSupervisorHooks(), os.Stderr)
 	if settings.hotkey != nil && !settings.autoRegister {
 		// the hotkey only signs in with --auto-register on this line; Stage A
@@ -274,7 +287,9 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey})
+		client := platformHTTPClient(operator.ApiUrl)
+		defer client.CloseIdleConnections()
+		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{Client: client, ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey})
 		if err != nil {
 			return err
 		}

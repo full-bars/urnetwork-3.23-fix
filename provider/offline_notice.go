@@ -18,7 +18,7 @@ import (
 const (
 	// how long the direct slot may have no platform connection first
 	offlineNoticeAfter = 5 * time.Minute
-	// or how many sign-ins in a row may time out, for a node that never starts
+	// or how many sign-ins in a row may fail, for a node that never starts
 	offlineNoticeSignIns    = 3
 	offlineNoticeCheckEvery = 30 * time.Second
 )
@@ -38,7 +38,7 @@ type OfflineStep struct {
 // offlineFacts is what the text depends on.
 type offlineFacts struct {
 	regionSet     bool
-	lookupFailing bool
+	onlineProxies int
 	recoveryOn    bool
 	mirrorsSet    bool
 }
@@ -48,17 +48,18 @@ func currentOfflineFacts() offlineFacts {
 	parsed, _ := parseExtenderSeedMirrors(mirrors)
 	return offlineFacts{
 		regionSet:     connect.IngressCountryCode() != "",
-		lookupFailing: connect.PlatformLookupFailing(),
+		onlineProxies: len(connect.ProxyPoolSnapshotExcluding(trimHeldSnapshot()).Online),
 		recoveryOn:    globalConnectionRecovery.Enabled(),
 		mirrorsSet:    0 < len(parsed),
 	}
 }
 
 type offlineNotice struct {
-	mu        sync.Mutex
-	downSince time.Time
-	signIns   int
-	shown     bool
+	mu                       sync.Mutex
+	downSince                time.Time
+	signIns                  int
+	shown                    bool
+	authenticated, dnsFailed bool
 
 	now   func() time.Time
 	facts func() offlineFacts
@@ -69,9 +70,11 @@ type offlineNotice struct {
 
 var globalOfflineNotice = &offlineNotice{now: time.Now, facts: currentOfflineFacts, direct: isDirectEnabled, log: tlog}
 
-// signInFailed notes a direct sign-in that timed out.
-func (n *offlineNotice) signInFailed() {
+// failedAttempt counts consecutive direct sign-in failures, including fast refusals.
+func (n *offlineNotice) failedAttempt(dnsFailed bool) {
 	n.mu.Lock()
+	n.dnsFailed = dnsFailed
+	n.authenticated = false
 	n.signIns += 1
 	n.mu.Unlock()
 	n.observe(false)
@@ -81,6 +84,7 @@ func (n *offlineNotice) signInFailed() {
 func (n *offlineNotice) signedIn() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.authenticated, n.dnsFailed = true, false
 	n.signIns = 0
 }
 
@@ -110,7 +114,7 @@ func (n *offlineNotice) observe(connected bool) {
 	if report == nil {
 		return
 	}
-	n.log("📴 [net] This node cannot get online. %s\n", report.Problem)
+	n.log("📴 [net] The direct connection is offline. %s\n", report.Problem)
 	for i, step := range report.Steps {
 		n.log("📴 [net] Try %d: %s\n", i+1, step.Do)
 		n.log("📴 [net]        What it reveals: %s\n", step.Reveals)
@@ -121,39 +125,38 @@ func (n *offlineNotice) observe(connected bool) {
 // step disappears once it is taken.
 func (n *offlineNotice) report() *OfflineReport {
 	n.mu.Lock()
-	shown, since, signIns := n.shown, n.downSince, n.signIns
+	shown, since, signedIn, dnsFailed := n.shown, n.downSince, n.authenticated, n.dnsFailed
 	n.mu.Unlock()
 	if !shown || !n.direct() {
 		return nil
 	}
 	facts := n.facts()
 	report := &OfflineReport{Since: since}
-	switch {
-	case facts.lookupFailing:
-		report.Problem = "No encrypted DNS server answered, so the platform's address could not be looked up."
-	case 0 < signIns:
-		report.Problem = "Sign-in to the platform timed out."
-	default:
-		report.Problem = "The connection that carries traffic cannot be made, or it keeps closing."
+	add := func(do, reveals string) { report.Steps = append(report.Steps, OfflineStep{Do: do, Reveals: reveals}) }
+	if signedIn {
+		report.Problem = "Sign-in worked. The direct connection that carries traffic is down. A sign-in relay cannot fix this."
+		add("Check firewall rules or try another network you trust.", "That network can see the platform address and may see its name.")
+	} else {
+		report.Problem = "Sign-in to the platform failed."
+		if facts.regionSet && dnsFailed {
+			report.Problem = "We couldn't get a usable platform address over encrypted DNS."
+		}
+		add("Check your internet connection and system clock first.", "Checking local settings sends nothing to a relay.")
+		if !facts.regionSet {
+			add(fmt.Sprintf("Try urnet-tools set connection-region <code> if you connect from %s.", strings.Join(connect.IngressCountryCodes(), ", ")), "Encrypted DNS services see your public address and the names you ask for.")
+		}
+		if !facts.regionSet || dnsFailed {
+			add("Try urnet-tools set dns-servers https://<ip>/dns-query with an encrypted DNS service you trust.", "That service sees your public address and the names you ask for. Built-in services may also be asked. Turning the region off can expose those names to your network.")
+		}
+		if !facts.recoveryOn {
+			add("If you trust a relay, urnet-tools set connection-recovery on lets it carry sign-in and API requests.", "It sees your public address and the platform. HTTPS protects your login. Your network can still see direct attempts and the relay.")
+		}
+		if !facts.mirrorsSet {
+			add("A relay needs a saved address or a trusted list. To use a list, run urnet-tools set extender-seed-mirrors <url>.", "The list service sees your address and the request, even with recovery off.")
+		}
 	}
-	add := func(do string, reveals string) {
-		report.Steps = append(report.Steps, OfflineStep{Do: do, Reveals: reveals})
-	}
-	if !facts.regionSet {
-		add(fmt.Sprintf("urnet-tools set connection-region <code>, if this machine is in one of these countries: %s", strings.Join(connect.IngressCountryCodes(), ", ")),
-			"The encrypted DNS servers learn the platform's names. Your network still sees which addresses you contact.")
-	}
-	if !facts.regionSet || facts.lookupFailing {
-		add("urnet-tools set dns-servers https://<ip>/dns-query, with an encrypted DNS server you trust",
-			"That server learns the platform's names and your address.")
-	}
-	if !facts.recoveryOn {
-		add("urnet-tools set connection-recovery on, to let sign-in and API requests use a relay. Traffic still needs the direct connection",
-			"The relay learns your public address and that you contact the platform.")
-	}
-	if !facts.mirrorsSet {
-		add("urnet-tools set extender-seed-mirrors <url>, with a relay list address you trust. It helps when no relay is known",
-			"The server at that address learns that you asked for the relay list.")
+	if facts.onlineProxies > 0 {
+		report.Problem += fmt.Sprintf(" Online proxy slots: %d.", facts.onlineProxies)
 	}
 	return report
 }
@@ -169,6 +172,7 @@ func (n *offlineNotice) watch(ctx context.Context, connected func() bool) {
 			// the direct slot stopped, so there is nothing to report on
 			n.mu.Lock()
 			n.downSince, n.signIns, n.shown = time.Time{}, 0, false
+			n.authenticated, n.dnsFailed = false, false
 			n.mu.Unlock()
 			return
 		case <-ticker.C:

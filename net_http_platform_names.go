@@ -21,6 +21,26 @@ import (
 // dial path that was built without SetPlatformNames cannot leak a name either.
 // Without a region nothing here changes a lookup.
 
+// Register before reading policy. A change cancels outstanding lookups
+// synchronously, including callers waiting on a shared cache.
+var ingressWork = struct {
+	sync.Mutex
+	active map[context.Context]context.CancelFunc
+}{active: make(map[context.Context]context.CancelFunc)}
+
+func ingressLookup(ctx context.Context) (context.Context, func()) {
+	child, cancel := context.WithCancel(ctx)
+	ingressWork.Lock()
+	ingressWork.active[child] = cancel
+	ingressWork.Unlock()
+	return child, func() {
+		cancel()
+		ingressWork.Lock()
+		delete(ingressWork.active, child)
+		ingressWork.Unlock()
+	}
+}
+
 // The registered platform domains. The public platform is always included.
 var platformDomains atomic.Pointer[[]string]
 var platformDomainsLock sync.Mutex
@@ -62,9 +82,10 @@ func platformUrlDomains(platformUrls []string) []string {
 // platformNameEncryptedOnly reports whether host is a platform name that must
 // not be asked in plain DNS now.
 func platformNameEncryptedOnly(host string) bool {
-	if IngressCountryCode() == "" {
-		return false
-	}
+	return isPlatformName(host) && IngressCountryCode() != ""
+}
+
+func isPlatformName(host string) bool {
 	host = normalizeInternalDohName(host)
 	if host == "" {
 		return false
@@ -122,6 +143,8 @@ func lookupPlatformNameEncrypted(ctx context.Context, network string, host strin
 
 // lookupIPAddrGuarded is resolver.LookupIPAddr with the platform name rule.
 func lookupIPAddrGuarded(ctx context.Context, resolver *net.Resolver, host string) ([]net.IPAddr, error) {
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	if !platformNameEncryptedOnly(host) {
 		return resolver.LookupIPAddr(ctx, host)
 	}
@@ -141,6 +164,8 @@ func lookupIPAddrGuarded(ctx context.Context, resolver *net.Resolver, host strin
 // platform name while a connection region is picked: that name goes to DoH and
 // never to the host resolver.
 func LookupPlatformNetIP(ctx context.Context, network string, host string) ([]netip.Addr, error) {
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	if platformNameEncryptedOnly(host) {
 		return lookupPlatformNameEncrypted(ctx, network, host)
 	}
@@ -153,7 +178,12 @@ func LookupPlatformNetIP(ctx context.Context, network string, host string) ([]ne
 func PlatformDialContext(dialContext DialContextFunction) DialContextFunction {
 	return func(ctx context.Context, network string, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || !platformNameEncryptedOnly(host) {
+		if err != nil || !isPlatformName(host) {
+			return dialContext(ctx, network, address)
+		}
+		ctx, done := ingressLookup(ctx)
+		defer done()
+		if IngressCountryCode() == "" {
 			return dialContext(ctx, network, address)
 		}
 		addrs, err := lookupPlatformNameEncrypted(ctx, network, host)
@@ -173,7 +203,12 @@ func PlatformDialContext(dialContext DialContextFunction) DialContextFunction {
 func EncryptedDialContext(dialContext DialContextFunction) DialContextFunction {
 	return func(ctx context.Context, network string, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || IngressCountryCode() == "" || net.ParseIP(host) != nil {
+		if err != nil || net.ParseIP(host) != nil {
+			return dialContext(ctx, network, address)
+		}
+		ctx, done := ingressLookup(ctx)
+		defer done()
+		if IngressCountryCode() == "" {
 			return dialContext(ctx, network, address)
 		}
 		addrs, err := lookupPlatformNameEncrypted(ctx, network, host)
@@ -186,26 +221,23 @@ func EncryptedDialContext(dialContext DialContextFunction) DialContextFunction {
 
 var errPlainDnsRefused = errors.New("plain DNS is not used while a connection region is set")
 
-// platformLookupHealth is what the last platform lookups under a region gave.
-var platformLookupHealth struct {
-	lock       sync.Mutex
-	answered   bool
-	unanswered bool
+type lookupReportKey struct{}
+type lookupReport struct{ asked, usable atomic.Bool }
+
+// WithPlatformLookupReport scopes DNS evidence to one sign-in. Any usable
+// family wins, regardless of reply order or unrelated mirror lookups.
+func WithPlatformLookupReport(ctx context.Context) (context.Context, func() bool) {
+	r := new(lookupReport)
+	return context.WithValue(ctx, lookupReportKey{}, r), func() bool { return r.asked.Load() && !r.usable.Load() && IngressCountryCode() != "" }
 }
 
-func notePlatformLookup(answered bool) {
-	platformLookupHealth.lock.Lock()
-	defer platformLookupHealth.lock.Unlock()
-	platformLookupHealth.answered = answered
-	platformLookupHealth.unanswered = !answered
-}
-
-// PlatformLookupFailing reports whether the last encrypted lookup of a platform
-// name got no answer from any server. It is false when none was made.
-func PlatformLookupFailing() bool {
-	platformLookupHealth.lock.Lock()
-	defer platformLookupHealth.lock.Unlock()
-	return IngressCountryCode() != "" && platformLookupHealth.unanswered
+func noteLookupResult(ctx context.Context, host string, usable bool) {
+	if r, ok := ctx.Value(lookupReportKey{}).(*lookupReport); ok && platformNameEncryptedOnly(host) {
+		if usable {
+			r.usable.Store(true)
+		}
+		r.asked.Store(true)
+	}
 }
 
 // IgnoredRegionDnsServers counts the named servers that a connection region

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -241,13 +242,48 @@ func SetIngressCountryCode(value string) error {
 	if err != nil {
 		return err
 	}
-	processIngressCountry.Store(&countryCode)
-	ingressCountryGeneration.Add(1)
+	setIngressPolicy(countryCode)
 	return nil
+}
+
+// RequireEncryptedPlatformDNS uses only encrypted defaults when the
+// operator's selection is unknown. It is not a user-selectable country.
+func RequireEncryptedPlatformDNS() { setIngressPolicy("unknown") }
+
+func setIngressPolicy(countryCode string) {
+	ingressWork.Lock()
+	defer ingressWork.Unlock()
+	previous := processIngressCountry.Load()
+	if previous != nil && *previous == countryCode {
+		return
+	}
+	processIngressCountry.Store(&countryCode)
+	for _, cancel := range ingressWork.active {
+		cancel()
+	}
+
+	ingressCountryGeneration.Add(1)
+}
+
+// Standalone daemons have no control socket. Re-read their policy at use.
+var ingressSource atomic.Pointer[func() string]
+var ingressRead sync.Mutex
+
+func SetIngressSource(read func() string) {
+	if read == nil {
+		ingressSource.Store(nil)
+	} else {
+		ingressSource.Store(&read)
+	}
 }
 
 // IngressCountryCode is the country of the process, "" when none is picked.
 func IngressCountryCode() string {
+	if read := ingressSource.Load(); read != nil {
+		ingressRead.Lock()
+		defer ingressRead.Unlock()
+		setIngressPolicy((*read)())
+	}
 	if countryCode := processIngressCountry.Load(); countryCode != nil {
 		return *countryCode
 	}

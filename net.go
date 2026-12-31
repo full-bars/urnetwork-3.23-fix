@@ -87,6 +87,8 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 	// Derive a bounded context for the DNS resolution so it can't stall
 	// the proxy dial longer than proxyDNSResolveTimeout even when the
 	// caller's ctx has a longer deadline (or none at all).
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, proxyDNSResolveTimeout)
 	defer resolveCancel()
 
@@ -153,6 +155,9 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 	// Without this, 2000 warmup goroutines that all miss the cache each
 	// issue their own LookupNetIP (finding #3 — resolver stampede).
 	result, err, _ := dnsCache.sg.Do(host, func() (any, error) {
+		if platformNameEncryptedOnly(host) || resolveCtx.Err() != nil {
+			return nil, errPlainDnsRefused
+		}
 		ips, err := net.DefaultResolver.LookupNetIP(resolveCtx, "ip4", host)
 		if err != nil {
 			return nil, fmt.Errorf("dns: %w", err)

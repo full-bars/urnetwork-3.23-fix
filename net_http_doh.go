@@ -1543,10 +1543,6 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 		}
 	}
 
-	if dohAsked && encryptedOnly() && !errors.Is(ctx.Err(), context.Canceled) {
-		notePlatformLookup(dohResponded)
-	}
-
 	if dohAsked && !dohResponded && dohAddrCount == 0 && 0 < len(addrExpirations) {
 		recordDohPlainFallback(self.log)
 	}
