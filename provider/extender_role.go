@@ -1000,6 +1000,10 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 		}
 	}
 	settings.ListenPacket = r.config.listenPacket
+	// a client's stream to the platform is dialed by name from this host, so
+	// that name follows the connection region too
+	settings.DialContext = connect.PlatformDialContext(r.config.forwardDialer.DialContext)
+	settings.DialPacketContext = settings.DialContext
 	tcpHeld := held != nil
 	settings.Listen = func(network string, address string) (net.Listener, error) {
 		if held == nil {

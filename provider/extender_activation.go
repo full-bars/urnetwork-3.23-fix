@@ -616,6 +616,7 @@ func newExtenderActivationStrategy(ctx context.Context, apiUrls ...string) *conn
 	settings := extenderActivationStrategySettings()
 	for _, apiUrl := range apiUrls {
 		setPlatformApiHosts(settings, apiUrl)
+		settings.SetPlatformNames(apiUrl)
 	}
 	return connect.NewClientStrategy(ctx, settings)
 }
@@ -624,6 +625,9 @@ func newExtenderActivationStrategy(ctx context.Context, apiUrls ...string) *conn
 // the strategy so a test can pin that no extender input is left in them.
 func extenderActivationStrategySettings() *connect.ClientStrategySettings {
 	settings := connect.DefaultClientStrategySettings()
+	// never through an extender: the platform lists the address it sees
+	settings.ExtenderDirectory = nil
+	settings.ExtenderFallback = nil
 	settings.ExtenderNetworks = nil
 	settings.ExtenderHostnames = nil
 	settings.MaxExtenderCount = 0

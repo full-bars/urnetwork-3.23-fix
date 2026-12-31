@@ -462,6 +462,17 @@ func (m *extenderManager) ensureDirectoryLocked() *connect.ExtenderDirectory {
 	return m.directory
 }
 
+// platformDirectory is the process's extender directory, built on first use.
+// Nil in a command that does not run the provider.
+func (m *extenderManager) platformDirectory() *connect.ExtenderDirectory {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.apiUrl == "" {
+		return nil
+	}
+	return m.ensureDirectoryLocked()
+}
+
 func (m *extenderManager) closeDirectory() {
 	m.mu.Lock()
 	dir := m.directory

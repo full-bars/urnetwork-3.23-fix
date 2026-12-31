@@ -1055,7 +1055,7 @@ func runClaimDaemonWithStore(ctx context.Context, cfg *ClaimDaemonConfig, store 
 	if err := store.save(queue); err != nil {
 		return err
 	}
-	strategy := connect.NewClientStrategy(ctx, defaultClaimReadStrategySettings())
+	strategy := connect.NewClientStrategy(ctx, claimReadStrategySettings(cfg.APIURL))
 	defer strategy.Close()
 	claims := &claimCredentialApi{strategy: strategy, apiUrl: cfg.APIURL, selection: claimCredentialSelection{jwtFile: cfg.JWTFile, legacyNetwork: cfg.LegacyColdkey != ""}, legacyColdkey: cfg.LegacyColdkey, onReady: onReady}
 	if _, credentialErr := claims.reload(); credentialErr != nil {

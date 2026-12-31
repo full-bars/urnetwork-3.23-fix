@@ -80,6 +80,9 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		}
 	}
 	rows = append(rows, health)
+	if s != nil {
+		rows = append(rows, offlineRows(s.Offline)...)
+	}
 	proxy := statusRow{"Proxies", statusUnknown, "unavailable"}
 	if s != nil {
 		v := s.Proxies
@@ -156,6 +159,46 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		resources.Text = fmt.Sprintf("heap %s, %d goroutines, pressure %.2f", formatBytes(float64(s.Resources.HeapInuseBytes)), s.Resources.Goroutines, s.Pressure)
 	}
 	return append(rows, resources)
+}
+
+// offlineRows is the offline notice in full. A row is clipped to 80 columns, so
+// each text is wrapped over several rows.
+func offlineRows(offline *SnapshotOffline) []statusRow {
+	if offline == nil {
+		return nil
+	}
+	rows := []statusRow{}
+	add := func(name string, text string) {
+		for _, line := range wrapWords(sanitizeTerminalText(text, 0), 66) {
+			rows = append(rows, statusRow{name, statusBad, line})
+			name = ""
+		}
+	}
+	add("Offline", "The direct connection is offline. "+offline.Problem)
+	for i, step := range offline.Steps {
+		add(fmt.Sprintf("Try %d", i+1), step.Do)
+		add("Reveals", step.Reveals)
+	}
+	return rows
+}
+
+func wrapWords(text string, width int) []string {
+	lines := []string{}
+	line := ""
+	for _, word := range strings.Fields(text) {
+		if line != "" && width < utf8.RuneCountInString(line)+1+utf8.RuneCountInString(word) {
+			lines = append(lines, line)
+			line = ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += word
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // statusUDPText is the UDP row of the summary. It stays inside 80 columns and

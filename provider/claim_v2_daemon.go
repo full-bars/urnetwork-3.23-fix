@@ -626,7 +626,7 @@ func runClaimDaemonV2WithStore(ctx context.Context, cfg *ClaimDaemonV2Config, st
 	if err := store.save(queue); err != nil {
 		return err
 	}
-	strategy := connect.NewClientStrategy(ctx, defaultClaimReadStrategySettings())
+	strategy := connect.NewClientStrategy(ctx, claimReadStrategySettings(cfg.APIURL))
 	defer strategy.Close()
 	period := time.Duration(cfg.PollSeconds) * time.Second
 	readCtx, readCancel := context.WithCancel(ctx)

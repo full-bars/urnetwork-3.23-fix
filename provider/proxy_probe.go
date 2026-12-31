@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // Probe result classification for the unified dual-stage probe.
@@ -214,6 +216,52 @@ func readSocks5ConnectReply(conn net.Conn) bool {
 	return header[1] == 0x00
 }
 
+// probeAddress shares one lookup of the api address between the probes of a
+// batch that wait at the same time. A later probe asks again after a failure,
+// so one lost answer does not fail the whole batch. A waiting probe can leave
+// without ending the lookup of the others.
+type probeAddress struct {
+	mu   sync.Mutex
+	call *probeAddressCall
+}
+
+type probeAddressCall struct {
+	ready chan struct{}
+	ip    net.IP
+}
+
+func (a *probeAddress) resolve(ctx context.Context, lookup func(context.Context) net.IP) net.IP {
+	if ctx.Err() != nil {
+		return nil
+	}
+	call := func() *probeAddressCall {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.call != nil {
+			return a.call
+		}
+		call := &probeAddressCall{ready: make(chan struct{})}
+		a.call = call
+		// the lookup has its own time limit, so no probe's context ends it
+		go func() {
+			defer close(call.ready)
+			call.ip = lookup(context.WithoutCancel(ctx))
+			if call.ip == nil {
+				a.mu.Lock()
+				a.call = nil
+				a.mu.Unlock()
+			}
+		}()
+		return call
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-call.ready:
+		return call.ip
+	}
+}
+
 // apiProbeAddr caches the resolved IP for api.bringyour.com so each probe
 // doesn't trigger a fresh DNS lookup through every proxy.
 var apiProbeAddr struct {
@@ -223,20 +271,30 @@ var apiProbeAddr struct {
 	host string
 }
 
-func resolveAPIProbeAddr(host string, port uint16) (net.IP, uint16) {
-	apiProbeAddr.mu.Lock()
-	defer apiProbeAddr.mu.Unlock()
-	if apiProbeAddr.ip != nil && apiProbeAddr.host == host && apiProbeAddr.port == port {
-		return apiProbeAddr.ip, apiProbeAddr.port
+func resolveAPIProbeAddr(ctx context.Context, host string, port uint16) (net.IP, uint16) {
+	cached := func() net.IP {
+		apiProbeAddr.mu.Lock()
+		defer apiProbeAddr.mu.Unlock()
+		if apiProbeAddr.host == host && apiProbeAddr.port == port {
+			return apiProbeAddr.ip
+		}
+		return nil
+	}()
+	if cached != nil {
+		return cached, port
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip4", host)
+	connect.ProtectPlatformNames("https://" + host)
+	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ips, err := connect.LookupPlatformNetIP(lookupCtx, "ip4", host)
 	if err != nil || len(ips) == 0 {
 		return nil, 0
 	}
-	apiProbeAddr.ip = ips[0].AsSlice()
-	apiProbeAddr.port = port
-	apiProbeAddr.host = host
-	return apiProbeAddr.ip, apiProbeAddr.port
+	ip := net.IP(ips[0].AsSlice())
+	apiProbeAddr.mu.Lock()
+	defer apiProbeAddr.mu.Unlock()
+	apiProbeAddr.ip, apiProbeAddr.port, apiProbeAddr.host = ip, port, host
+	return ip, port
 }
 
 // proxyProbeTLSClientConfig builds the TLS client config used to verify the
@@ -266,6 +324,10 @@ var proxyProbeTLSClientConfig = func(serverName string) *tls.Config {
 // greeting method byte is inspected, so a partial reply or "no acceptable
 // method" (0xFF) is not mistaken for a live proxy (finding H1).
 func probeProxy(ctx context.Context, address, user, password string, apiHost string, apiPort uint16) probeResult {
+	return new(probeAddress).probe(ctx, address, user, password, apiHost, apiPort)
+}
+
+func (a *probeAddress) probe(ctx context.Context, address, user, password string, apiHost string, apiPort uint16) probeResult {
 	stagger := time.Duration(mathrand.Intn(int(proxyProbeStagger)))
 	timer := time.NewTimer(stagger)
 	select {
@@ -300,7 +362,10 @@ func probeProxy(ctx context.Context, address, user, password string, apiHost str
 	}
 
 	// Stage 2: SOCKS5 CONNECT to api.bringyour.com:443 (or custom apiHost)
-	apiIP, apiPort := resolveAPIProbeAddr(apiHost, apiPort)
+	apiIP := a.resolve(ctx, func(ctx context.Context) net.IP {
+		ip, _ := resolveAPIProbeAddr(ctx, apiHost, apiPort)
+		return ip
+	})
 	if apiIP == nil {
 		// DNS failed — can't probe, but the proxy is SOCKS5-reachable.
 		// Return socks5-only so it isn't discarded; the reaper will retry.
@@ -366,6 +431,9 @@ func probeProxySocks5(ctx context.Context, address string, timeout time.Duration
 // carried into the probe so credentialed entries are evaluated on the same
 // terms the real auth path uses (finding H3).
 func probeAndFilterProxyURLLines(ctx context.Context, lines []string, apiHost string, apiPort uint16) (apiOK, socks5Only []string) {
+	return new(probeAddress).filter(ctx, lines, apiHost, apiPort)
+}
+func (shared *probeAddress) filter(ctx context.Context, lines []string, apiHost string, apiPort uint16) (apiOK, socks5Only []string) {
 	type result struct {
 		idx int
 		r   probeResult
@@ -424,7 +492,7 @@ func probeAndFilterProxyURLLines(ctx context.Context, lines []string, apiHost st
 		go func(i int, address, user, password string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = result{i, probeProxy(ctx, address, user, password, apiHost, apiPort)}
+			results[i] = result{i, shared.probe(ctx, address, user, password, apiHost, apiPort)}
 			completed.Add(1)
 		}(i, address, user, password)
 	}

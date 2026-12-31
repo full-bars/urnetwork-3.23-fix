@@ -748,6 +748,10 @@ func blankOr(s, fallback string) string {
 // carry an account id in its path, so only its host is kept. It mirrors
 // controlLogValue in the provider; both are pinned by tests.
 func diagSettingValue(key string, value string) string {
+	// the country is the operator's location; a bundle gets sent to others
+	if key == "connection_region" && !strings.EqualFold(value, "off") {
+		return "(set)"
+	}
 	if key != "dns_servers" {
 		return value
 	}

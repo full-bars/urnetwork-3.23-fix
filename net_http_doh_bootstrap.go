@@ -24,6 +24,10 @@ func bootstrapPlainDnsName(settings *DohSettings, name string) bool {
 }
 
 func bootstrapPlainDnsServers(settings *DohSettings, network string) []string {
+	if settings.IngressCountryCode != "" {
+		// a picked region is encrypted only
+		return nil
+	}
 	local := *settings
 	if settings.DnsResolverSettings == nil || (len(settings.DnsResolverSettings.LocalDnsIpv4) == 0 && len(settings.DnsResolverSettings.LocalDnsIpv6) == 0) {
 		local.DnsResolverSettings = DefaultDnsResolverSettings()

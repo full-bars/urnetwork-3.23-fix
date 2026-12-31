@@ -56,7 +56,7 @@ func listenSocks5Smart(t *testing.T, okIPs map[string]bool) (addr string, cleanu
 // TestProbeAndGradeProxyURLLines_QualifiedGetsGrade: a proxy that answers
 // every CONNECT with success is qualified and carries its score/failed.
 func TestProbeAndGradeProxyURLLines_QualifiedGetsGrade(t *testing.T) {
-	apiIP, _ := resolveAPIProbeAddr("api.bringyour.com", 443)
+	apiIP, _ := resolveAPIProbeAddr(t.Context(), "api.bringyour.com", 443)
 	if apiIP == nil {
 		t.Skip("could not resolve api.bringyour.com; DNS required for this test")
 	}
@@ -133,7 +133,7 @@ func TestProbeAndGradeProxyURLLines_BelowBarNotQualified(t *testing.T) {
 	// accept; every table target (the sampled hosts) resolves elsewhere and
 	// is refused. To make stage 0 pass we must accept the actual resolved
 	// API IP, so resolve it first (same cache the probe uses).
-	apiIP, _ := resolveAPIProbeAddr("api.bringyour.com", 443)
+	apiIP, _ := resolveAPIProbeAddr(t.Context(), "api.bringyour.com", 443)
 	if apiIP == nil {
 		t.Skip("could not resolve api.bringyour.com; DNS required for this test")
 	}
@@ -201,7 +201,7 @@ func TestResolveProxyTableProbeConfig_OverrideFile(t *testing.T) {
 func TestFetchAndMergeProxyURLs_GradedPersistence(t *testing.T) {
 	withTempHome(t)
 
-	apiIP, _ := resolveAPIProbeAddr("api.bringyour.com", 443)
+	apiIP, _ := resolveAPIProbeAddr(t.Context(), "api.bringyour.com", 443)
 	if apiIP == nil {
 		t.Skip("could not resolve api.bringyour.com; DNS required for this test")
 	}
@@ -255,7 +255,7 @@ func TestFetchAndMergeProxyURLs_GradedPersistence(t *testing.T) {
 func TestFetchAndMergeProxyURLs_AllBelowBarNothingAdmitted(t *testing.T) {
 	withTempHome(t)
 
-	apiIP, _ := resolveAPIProbeAddr("api.bringyour.com", 443)
+	apiIP, _ := resolveAPIProbeAddr(t.Context(), "api.bringyour.com", 443)
 	if apiIP == nil {
 		t.Skip("could not resolve api.bringyour.com; DNS required for this test")
 	}

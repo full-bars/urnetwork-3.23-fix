@@ -194,6 +194,83 @@ func TestExtenderSeedRecoveryWithoutMirrorsDoesNothing(t *testing.T) {
 	}
 }
 
+// With connection_recovery on and no mirror, only the bundle already accepted is
+// applied. A bad or missing one leaves nothing usable and contacts no one.
+func TestExtenderSeedRecoveryUsesTheStoredBundleWithoutMirrors(t *testing.T) {
+	space := newTestSeedSpace(t, true)
+	ctx := context.Background()
+	space.recovery.recoveryOn = func() bool { return true }
+
+	// cold start: no root key, an empty directory and no stored bundle
+	space.mirrors = ""
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 0 || space.directory.UsableCount(0) != 0 || space.directory.RootKeys().Len() != 1 {
+		t.Fatalf("fetches=%d usable=%d keys=%d", space.fetches.Load(), space.directory.UsableCount(0), space.directory.RootKeys().Len())
+	}
+
+	// a mirror stores one, and a fresh directory takes it with no mirror set
+	space.mirrors = space.mirrorUrl
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 1 || space.directory.UsableCount(0) == 0 {
+		t.Fatal("the mirror's bundle was not taken")
+	}
+	settings := connect.DefaultExtenderDirectorySettings()
+	settings.NetworkHosts = []string{testSeedNetworkHost}
+	space.directory = connect.NewExtenderDirectory(t.Context(), settings)
+	t.Cleanup(space.directory.Close)
+	space.mirrors = ""
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 1 || space.directory.UsableCount(0) == 0 {
+		t.Fatalf("fetches=%d usable=%d", space.fetches.Load(), space.directory.UsableCount(0))
+	}
+}
+
+// Extenders that are listed as usable but fail every request do not keep a
+// configured mirror from being asked. The passes back off, and one request that
+// works ends them.
+func TestExtenderSeedRecoveryPassesStaleExtenders(t *testing.T) {
+	space := newTestSeedSpace(t, true)
+	ctx := context.Background()
+	now := time.Now()
+	space.recovery.now = func() time.Time { return now }
+	space.recovery.jitter = func(backoff time.Duration) time.Duration { return backoff }
+	on, attempts := true, uint64(0)
+	space.recovery.recoveryOn = func() bool { return on }
+	space.recovery.relayFailures = func() uint64 { return attempts }
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 1 || space.directory.UsableCount(0) == 0 {
+		t.Fatal("no usable extender to start with")
+	}
+
+	attempts = extenderSeedFailedRelayRequests
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 2 {
+		t.Fatalf("fetches=%d, the mirror was not asked", space.fetches.Load())
+	}
+	attempts += 10
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 2 {
+		t.Fatal("asked again inside the backoff")
+	}
+	now = now.Add(extenderSeedMinBackoff)
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 3 {
+		t.Fatal("not asked after the backoff")
+	}
+	attempts = 0
+	now = now.Add(time.Hour)
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 3 {
+		t.Fatal("asked although a request worked")
+	}
+	attempts += 10
+	on = false
+	space.recovery.step(ctx)
+	if space.fetches.Load() != 3 {
+		t.Fatal("asked without the permission")
+	}
+}
+
 func TestExtenderSeedRecoveryLeavesAReachablePlatformAlone(t *testing.T) {
 	space := newTestSeedSpace(t, true)
 	space.probeErr = nil

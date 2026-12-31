@@ -318,7 +318,7 @@ func DialFramedUpgrade(ctx context.Context, address string, header http.Header, 
 	}
 	plainDial := dialer.NetDialContext
 	if plainDial == nil {
-		plainDial = (&net.Dialer{}).DialContext
+		plainDial = PlatformDialContext((&net.Dialer{}).DialContext)
 	}
 	var conn net.Conn
 	if secure && dialer.NetDialTLSContext != nil {
@@ -582,7 +582,7 @@ func dialH1WebSocket(ctx context.Context, address string, header http.Header, di
 	}
 	plainDial := dialer.NetDialContext
 	if plainDial == nil {
-		plainDial = (&net.Dialer{}).DialContext
+		plainDial = PlatformDialContext((&net.Dialer{}).DialContext)
 		if dialer.NetDial != nil {
 			plainDial = func(_ context.Context, network, address string) (net.Conn, error) {
 				return dialer.NetDial(network, address)

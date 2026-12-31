@@ -288,12 +288,23 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 
 ## Network and IPv6
 
+### The direct connection is offline
+
+The platform may be down, so wait a few minutes first. Then check your internet connection, firewall and system clock. Look at the proxy count separately. Working proxy slots can still carry traffic.
+
+- **No usable platform address over encrypted DNS.** Try `urnet-tools set dns-servers https://<ip>/dns-query` with a service you trust. It sees your public address and the names you ask for. Built-in services may also be asked. If your network blocks encrypted DNS, `urnet-tools set connection-region off` allows plain DNS again. Your network can then read the platform names you look up.
+- **Sign-in failed.** If you trust a relay, `urnet-tools set connection-recovery on` lets it carry sign-in and API requests. It sees your public address and the platform. HTTPS protects your login. Your network can see both direct and relay attempts. They can overlap.
+- **No relay is known.** Use a trusted list with `urnet-tools set extender-seed-mirrors <url>`. This separately permits list requests even with recovery off. The list service sees your address and request.
+- **`provider auth` gets no answer.** The command prints the same kind of steps. It never uses a relay. If the platform is blocked, sign in from another network you trust.
+- **Sign-in worked but traffic is down.** Wait a few minutes. Then check firewall rules or try another network you trust. That network sees the platform address and may see its name. A sign-in relay cannot fix this.
+
 ### The log says secure DNS keeps failing
 
 `[doh]secure DNS keeps failing` means that no DoH server responded for 5 names in a row, and plain DNS answered them. The network can read and change plain DNS. The provider keeps running.
 
 - Check that the host can reach port 443 of `1.1.1.1` or `9.9.9.10`.
 - Keep the backup servers on (`urnet-tools set dns-backup on`).
+- In China, Iran, Kazakhstan or Russia, set the connection region (`urnet-tools set connection-region <cn|ir|kz|ru>`). It does not hide the provider. See [Configuration](Configuration.md).
 - Name a server that works on your network with `urnet-tools set dns-servers <list>`.
 - Watch `urnet_doh_plain_dns_fallback_total` to see if it still rises.
 

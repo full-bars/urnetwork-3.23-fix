@@ -22,6 +22,8 @@ const internalDohDialFallbackDelay = DefaultDialFallbackDelay
 // layer, where it still sees the original hostname.
 type internalDohResolver struct {
 	domains []string
+	// onlyWithIngressCountry matches nothing until a region is picked
+	onlyWithIngressCountry bool
 	// The rotation of resolveUDPAddr's picks. The first pick draws where it
 	// starts, so the clients of one answer start on different addresses.
 	nextAddrStart sync.Once
@@ -52,9 +54,10 @@ func clientStrategySettingsWithInternalDoh(settings *ClientStrategySettings) (*C
 	copied.ConnectSettings = settings.ConnectSettings
 	baseConnectSettings := copied.ConnectSettings
 	resolver := &internalDohResolver{
-		cache:   NewDohCache(internalDohSettings(settings.DohSettings, domains)),
-		domains: domains,
+		domains:                domains,
+		onlyWithIngressCountry: settings.InternalDohOnlyWithIngressCountry,
 	}
+	resolver.cache = NewDohCache(resolver.dohSettings(settings.DohSettings))
 	// the wrapper replaces the stream dial only: an injected packet endpoint
 	// (PacketConnFactory) still opens every udp carrier's socket
 	dialContextSettings := DialContextSettings{}
@@ -63,7 +66,15 @@ func clientStrategySettingsWithInternalDoh(settings *ClientStrategySettings) (*C
 	}
 	dialContextSettings.DialContext = resolver.wrapDialContext(baseConnectSettings.DialContext)
 	copied.ConnectSettings.DialContextSettings = &dialContextSettings
+	copied.regionOnlyDial = settings.InternalDohOnlyWithIngressCountry && baseConnectSettings.DialContextSettings == nil
 	return &copied, resolver
+}
+
+// dohSettings is the settings of this resolver's cache.
+func (self *internalDohResolver) dohSettings(settings *DohSettings) *DohSettings {
+	copied := internalDohSettings(settings, self.domains)
+	copied.FollowIngressCountry = copied.FollowIngressCountry || self.onlyWithIngressCountry
+	return copied
 }
 
 // internalDohSettings makes an owned copy because the control-name policy
@@ -172,6 +183,9 @@ func (self *internalDohResolver) replaceCache(cache *DohCache) *DohCache {
 }
 
 func (self *internalDohResolver) matches(host string) bool {
+	if self.onlyWithIngressCountry && IngressCountryCode() == "" {
+		return false
+	}
 	host = normalizeInternalDohName(host)
 	if host == "" {
 		return false

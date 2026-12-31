@@ -87,8 +87,24 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 	// Derive a bounded context for the DNS resolution so it can't stall
 	// the proxy dial longer than proxyDNSResolveTimeout even when the
 	// caller's ctx has a longer deadline (or none at all).
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	resolveCtx, resolveCancel := context.WithTimeout(ctx, proxyDNSResolveTimeout)
 	defer resolveCancel()
+
+	if platformNameEncryptedOnly(host) {
+		// Encrypted or not at all. Without an answer the caller hands the name
+		// to the proxy, which resolves it on its own network.
+		addrs, err := lookupPlatformNameEncrypted(resolveCtx, "ip4", host)
+		if err != nil {
+			return "", false
+		}
+		ips := make([]string, len(addrs))
+		for i, addr := range addrs {
+			ips[i] = addr.String()
+		}
+		return chooseTargetAddr(ctx, host, ips), true
+	}
 
 	// Try the shared DohCache first (if one is registered).
 	cacheFailed := false
@@ -139,6 +155,9 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 	// Without this, 2000 warmup goroutines that all miss the cache each
 	// issue their own LookupNetIP (finding #3 — resolver stampede).
 	result, err, _ := dnsCache.sg.Do(host, func() (any, error) {
+		if platformNameEncryptedOnly(host) || resolveCtx.Err() != nil {
+			return nil, errPlainDnsRefused
+		}
 		ips, err := net.DefaultResolver.LookupNetIP(resolveCtx, "ip4", host)
 		if err != nil {
 			return nil, fmt.Errorf("dns: %w", err)
@@ -543,7 +562,7 @@ func (self *ConnectSettings) DialContext(ctx context.Context, network string, ad
 				netDialer,
 			)
 		} else {
-			dialContext = netDialer.DialContext
+			dialContext = PlatformDialContext(netDialer.DialContext)
 		}
 	}
 

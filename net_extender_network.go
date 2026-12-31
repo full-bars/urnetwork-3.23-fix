@@ -1037,6 +1037,8 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 	ctx context.Context,
 	name string,
 ) ([]string, error) {
+	ctx, done := ingressLookup(ctx)
+	defer done()
 	dohSettings, systemFallback := self.bootstrapResolution()
 	if dohSettings != nil {
 		dohCtx, cancel := bootstrapDohContext(ctx, systemFallback)
@@ -1046,6 +1048,12 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 		if 0 < len(txts) {
 			return txts, nil
 		}
+	}
+	if IngressCountryCode() != "" {
+		return nil, errPlainDnsRefused
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !systemFallback {
 		return nil, errExtenderBootstrapNoProxiedAnswer
@@ -1080,6 +1088,16 @@ func (self *ExtenderNetworkClient) bootstrapResolution() (*DohSettings, bool) {
 		dohSettings = self.clientStrategy.DohSettings()
 	}
 	if self.clientStrategy == nil || self.clientStrategy.settings.ConnectSettings.ProxySettings == nil {
+		// with a connection region the platform's names go to DoH, the
+		// region's servers first, and never to the host resolver
+		if IngressCountryCode() != "" {
+			if dohSettings == nil {
+				dohSettings = DefaultDohSettings()
+			}
+			regionDohSettings := *dohSettings
+			regionDohSettings.FollowIngressCountry = true
+			return &regionDohSettings, false
+		}
 		return dohSettings, true
 	}
 	if dohSettings == nil {

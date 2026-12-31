@@ -21,7 +21,9 @@ import (
 // only when it verifies under the root keys and network host of the platform
 // the provider serves.
 //
-// With no mirror configured, which is the default, nothing here runs.
+// With no mirror configured, which is the default, no mirror is contacted. With
+// connection_recovery on, the bundle already accepted is still applied, and a
+// configured mirror is also asked when the known extenders stopped working.
 
 const (
 	// extenderSeedMirrorsControlKey holds the mirrors:
@@ -40,6 +42,9 @@ const (
 	extenderSeedControlRecheckTimeout = 15 * time.Minute
 	// how often the directory is looked at
 	extenderSeedRecheckTimeout = 30 * time.Second
+	// requests in a row that failed over an extender before the usable ones
+	// count as gone
+	extenderSeedFailedRelayRequests = 3
 )
 
 // The platform operator's root key, the trust anchor for a provider that has
@@ -117,6 +122,10 @@ type extenderSeedRecovery struct {
 	mirrorValue func() string
 	// true while the network client's first attempt is still out
 	initialAttemptPending func() bool
+	// true while connection_recovery is on
+	recoveryOn func() bool
+	// completed consecutive failures in this consent session
+	relayFailures func() uint64
 	// wakes the network client once a seed made an extender usable
 	wake func()
 
@@ -145,6 +154,8 @@ func newExtenderSeedRecovery(apiUrl string) *extenderSeedRecovery {
 		apiUrl:                apiUrl,
 		mirrorValue:           func() string { value, _ := globalControlState.get(extenderSeedMirrorsControlKey); return value },
 		initialAttemptPending: func() bool { return false },
+		recoveryOn:            globalConnectionRecovery.Enabled,
+		relayFailures:         globalConnectionRecovery.ConsecutiveFailures,
 		wake:                  func() {},
 		bundledRootKeys:       bundledExtenderRootKeys,
 		now:                   time.Now,
@@ -182,14 +193,18 @@ func (s *extenderSeedRecovery) step(ctx context.Context) time.Duration {
 		s.nextTime, s.backoff = time.Time{}, 0
 	}
 	mirrors, err := parseExtenderSeedMirrors(value)
-	if err != nil || len(mirrors) == 0 || s.networkHost == "" {
+	if err != nil {
+		mirrors = nil
+	}
+	if len(mirrors) == 0 && !s.recoveryOn() || s.networkHost == "" {
 		return extenderSeedRecheckTimeout
 	}
 	directory := s.directory()
 	if directory == nil {
 		return extenderSeedRecheckTimeout
 	}
-	if 0 < directory.UsableCount(0) {
+	usable := 0 < directory.UsableCount(0)
+	if usable && !(0 < len(mirrors) && s.relaysFailing()) {
 		s.nextTime, s.backoff = time.Time{}, 0
 		return extenderSeedRecheckTimeout
 	}
@@ -209,7 +224,9 @@ func (s *extenderSeedRecovery) step(ctx context.Context) time.Duration {
 	if ctx.Err() != nil {
 		return extenderSeedRecheckTimeout
 	}
-	if s.pass(ctx, directory, mirrors) {
+	// the known extenders fail, so only a request that works over one of them
+	// ends the backoff
+	if s.pass(ctx, directory, mirrors, usable) && !usable {
 		s.nextTime, s.backoff = time.Time{}, 0
 		s.wake()
 	} else {
@@ -222,9 +239,16 @@ func (s *extenderSeedRecovery) step(ctx context.Context) time.Duration {
 	return extenderSeedRecheckTimeout
 }
 
+// relaysFailing reports whether the last requests over an extender all failed
+// while the operator permits them.
+func (s *extenderSeedRecovery) relaysFailing() bool {
+	return s.recoveryOn() && s.relayFailures() >= extenderSeedFailedRelayRequests
+}
+
 // pass applies the accepted bundle, then asks the mirrors, and reports whether
-// an extender became usable.
-func (s *extenderSeedRecovery) pass(ctx context.Context, directory *connect.ExtenderDirectory, mirrors []*connect.ExtenderSeedMirror) bool {
+// an extender became usable. stale is a pass made while the directory still
+// calls some usable.
+func (s *extenderSeedRecovery) pass(ctx context.Context, directory *connect.ExtenderDirectory, mirrors []*connect.ExtenderSeedMirror, stale bool) bool {
 	ctx, cancel := context.WithTimeout(ctx, extenderSeedPassTimeout)
 	defer cancel()
 	if directory.RootKeys().Len() == 0 {
@@ -246,16 +270,21 @@ func (s *extenderSeedRecovery) pass(ctx context.Context, directory *connect.Exte
 	if _, err := connect.ApplyStoredExtenderSeed(directory, s.acceptor); err != nil {
 		tlog("🌉 [extender]seed stored bundle: %s\n", connect.ExtenderSeedErrorCode(err))
 	}
-	if 0 < directory.UsableCount(0) {
+	if !stale && 0 < directory.UsableCount(0) {
 		importantLogf("🌉✅ [extender] seed: the accepted bundle made extenders usable again\n")
 		return true
+	}
+
+	if len(mirrors) == 0 {
+		return false
 	}
 
 	settings := connect.DefaultExtenderSeedBootstrapSettings()
 	settings.Mirrors = mirrors
 	settings.Timeout = extenderSeedPassTimeout
-	// dialed directly, the way the platform is
-	settings.DialContext = connect.DefaultConnectSettings().DialContext
+	// dialed directly, the way the platform is. With a connection region a
+	// mirror's name is never asked in plain DNS either.
+	settings.DialContext = connect.EncryptedDialContext(connect.DefaultConnectSettings().DialContext)
 	settings.RootCAs = s.rootCAs
 	if s.configureBootstrap != nil {
 		s.configureBootstrap(settings)
@@ -271,7 +300,7 @@ func (s *extenderSeedRecovery) pass(ctx context.Context, directory *connect.Exte
 	}
 	tlog("🌉 [extender]seed mirrors: %v attempts=%d dials=%d bytes=%d err=%s\n",
 		outcomes, result.AttemptCount, result.DialCount, result.ByteCount, connect.ExtenderSeedErrorCode(err))
-	if 0 < directory.UsableCount(0) {
+	if !stale && 0 < directory.UsableCount(0) {
 		importantLogf("🌉✅ [extender] seed: a mirror's bundle made extenders usable again\n")
 		return true
 	}

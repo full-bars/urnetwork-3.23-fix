@@ -421,7 +421,7 @@ func resolveProbeTargets(ctx context.Context, host string) []net.IP {
 	}
 	probeDNSCache.Unlock()
 
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	addrs, err := connect.LookupPlatformNetIP(ctx, "ip", host)
 	if err != nil || len(addrs) == 0 {
 		probeDNSCache.Lock()
 		probeDNSCache.fail[host] = time.Now()
@@ -458,6 +458,10 @@ func resolveProbeTargets(ctx context.Context, host string) []net.IP {
 // graded on the same evidence as everyone else instead of being convicted
 // on a handshake they were never offered (finding H3).
 func probeTableThroughProxy(ctx context.Context, address, user, password, apiHost string, apiPort uint16, cfg proxyTableProbeConfig) tableProbeResult {
+	return new(probeAddress).probeTable(ctx, address, user, password, apiHost, apiPort, cfg)
+}
+
+func (batch *probeAddress) probeTable(ctx context.Context, address, user, password, apiHost string, apiPort uint16, cfg proxyTableProbeConfig) tableProbeResult {
 	// STAGE-0 (paid sweep only, cfg.Stage0Liveness): a BACKEND-reachability
 	// gate, not just a SOCKS5 greeting. The paid grader probes credentialed
 	// :1081 proxies whose entire value is billable relay to the URnetwork
@@ -471,7 +475,7 @@ func probeTableThroughProxy(ctx context.Context, address, user, password, apiHos
 	// tunnel works; TLS result is the MITM distinction unrelated to liveness)
 	// pass. Dead => no verdict, no grade; the reaper re-collects next sweep.
 	if cfg.Stage0Liveness {
-		r := probeProxy(ctx, address, user, password, apiHost, apiPort)
+		r := batch.probe(ctx, address, user, password, apiHost, apiPort)
 		if r == probeDead || r == probeSocks5Only {
 			return tableProbeResult{SampleWidth: 0, Failed: []string{}}
 		}
@@ -938,7 +942,8 @@ type proxyURLGrade struct {
 // per source URL), so the rotation moves one block per cycle regardless of
 // how many sources are configured (finding M1).
 func probeAndGradeProxyURLLines(ctx context.Context, lines []string, apiHost string, apiPort uint16, cfg proxyTableProbeConfig) map[string]proxyURLGrade {
-	apiOK, socks5Only := probeAndFilterProxyURLLines(ctx, lines, apiHost, apiPort)
+	var batch probeAddress
+	apiOK, socks5Only := batch.filter(ctx, lines, apiHost, apiPort)
 
 	// Kill switch (Enabled=false): stage-1 grading is OFF. Every stage-0
 	// survivor is treated as qualified (pre-feature behavior — URL proxies
@@ -1043,7 +1048,7 @@ func probeAndGradeProxyURLLines(ctx context.Context, lines []string, apiHost str
 		go func(i int, address string, user, password string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			stage1Results[i] = probeTableThroughProxy(ctx, address, user, password, "", 0, cfg)
+			stage1Results[i] = batch.probeTable(ctx, address, user, password, apiHost, apiPort, cfg)
 			done.Add(1)
 		}(i, address, creds.user, creds.password)
 	}

@@ -45,6 +45,14 @@
 - **Proxy health metrics use live health.** `urnet_proxy_health` puts a proxy that was up only in the saved state under `last_known_up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and not reached yet.
 - **A "TLS only" count.** Peers served without end to end encryption, for example apps with post-quantum turned off, were in neither the post-quantum nor the classical count. The `[lifetime]` line now shows `tls-only=`, and `/metrics` has `urnet_peers_tls_only_total` and `urnet_lifetime_peers_tls_only_total`. It counts peers, not sessions, when a peer leaves.
 
+### Connection region and recovery
+
+- **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH only, with the region's DoH servers ahead of the defaults (cn, ru). There is no plain DNS fallback, and plain servers in `dns_servers` are ignored for these names with a warning. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
+- **New `connection_recovery` setting.** `urnet-tools set connection-recovery on` lets sign-in and API requests go through an extender when a direct connection fails. Off by default. The tool first says what a relay learns. Turning it off ends such requests at once. Proxy slots, platform transports and the extender activation never use it. With `--all-operators`, each operator needs its own permission.
+- **An unreadable region never becomes off.** The provider still starts, uses encrypted DNS only for the platform names and says so. A region on the base install also covers the `--all-operators` children.
+- **A node that cannot get online says so.** The log (once for an outage), `urnet-tools status` and `top` say what failed, which settings to try and what each one reveals.
+- **Regional DNS lists follow upstream connect.** `ir` is Shecan and Electro. `kz` is Cloudflare and Quad9 (was Google). `ru` uses NSDI's recursive resolvers. `tr` and `tm` have no list.
+
 ### Extender
 
 - **Extender traffic is logged every 15 minutes.** The provider writes `[extender] traffic last 15m` with the relayed bytes, the extender service bytes, the total and the received and sent split. These figures are not billable. The first line comes after the first period.
@@ -69,7 +77,7 @@
 - **A revoked extender key is posted again after a random wait of up to 5 minutes**, so that many hosts do not post at the same moment.
 - **Extender messages say whether to act.** A failed or rate limited probe and a lost gossip mesh now say that there is nothing to do or that traffic is not affected. A rate limited probe waits for the extender's `Retry-After`.
 - **The extender runs the camouflage role.** A client that holds the extender's camouflage key can reach the tcp carrier with a hello that looks like a borrowed site's. The key is published only while at least one borrowed name verifies. The borrowed-name list bundled in this build is empty, so no key is published yet and the status reads `not covered: no_verified_target`. The splice to the borrowed site stays off. Turn the role off with `urnet-tools set extender-camouflage off`.
-- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's own platform connection does not dial extenders from the directory.
+- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's platform connections do not dial extenders from the directory. Its own API requests can (see the connection region section).
 - **A limited extender keeps its Retry-After.** The provider waits at least as long as the extender names before it probes again, also when the extender leaves the probe window.
 - **A wrong host clock is corrected from the platform's answers.** The provider names the platform's api hosts to its connection strategies, so the camouflage clock can use their `Date` header.
 

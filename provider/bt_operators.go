@@ -25,6 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -107,10 +109,19 @@ func readOperatorJwt(path string) (string, error) {
 	return token, nil
 }
 
+func operatorListClient(endpoint string) *http.Client {
+	if endpoint == "" {
+		endpoint = operatorlist.DefaultUrl
+	}
+	return platformHTTPClient(endpoint)
+}
+
 // One fetch of the list, or the cached copy when the fetch fails.
 func loadOperatorList(ctx context.Context, opts docopt.Opts, base string) (*operatorlist.Snapshot, error) {
 	operatorsUrl, _ := opts.String("--operators-url")
-	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog})
+	client := operatorListClient(operatorsUrl)
+	defer client.CloseIdleConnections()
+	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, Client: client, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog})
 }
 
 // The frozen grammar leaves --api_url in the --all-operators pattern; it has
@@ -164,7 +175,8 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 	if settings.executable, err = os.Executable(); err != nil {
 		return operatorSupervisorSettings{}, operatorlist.RefreshSettings{}, err
 	}
-	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog}
+	client := operatorListClient(operatorsUrl)
+	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Client: client, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog}
 	return settings, listSettings, nil
 }
 
@@ -182,6 +194,9 @@ func provideAllOperatorsCmd(opts docopt.Opts) {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)
 		os.Exit(1)
 	}
+	defer listSettings.Client.CloseIdleConnections()
+	useStoredConnectionRegion()
+	warnOperatorChildRecovery(settings.baseStateDir, os.Stderr)
 	supervisor := newOperatorSupervisor(settings, defaultOperatorSupervisorHooks(), os.Stderr)
 	if settings.hotkey != nil && !settings.autoRegister {
 		// the hotkey only signs in with --auto-register on this line; Stage A
@@ -249,9 +264,18 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ctx, lookupFailed := connect.WithPlatformLookupReport(ctx)
+	// the clients below report a failed request as a url error
+	explain := func(err error) error {
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			printAuthSteps(os.Stderr, err, lookupFailed())
+		}
+		return err
+	}
 	snapshot, err := loadOperatorList(ctx, opts, base)
 	if err != nil {
-		return err
+		return explain(err)
 	}
 	operator, ok := snapshot.List.Operator(domain)
 	if !ok {
@@ -274,9 +298,11 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey})
+		client := platformHTTPClient(operator.ApiUrl)
+		defer client.CloseIdleConnections()
+		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{Client: client, ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey})
 		if err != nil {
-			return err
+			return explain(err)
 		}
 		if network.Created {
 			fmt.Fprintf(out, "Created the hotkey's network on %s\n", operator.Domain)
@@ -302,8 +328,9 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 // single-operator auth command uses, against one operator's api url, without
 // writing anything: the caller writes the operator's jwt.
 func operatorNetworkLogin(ctx context.Context, opts docopt.Opts, apiUrl string) (string, error) {
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
-	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
+	apiCtx, lookupFailed := connect.WithPlatformLookupReport(ctx)
+	api := connect.NewBringYourApi(apiCtx, clientStrategy, apiUrl)
 	if userAuth, err := opts.String("--user_auth"); err == nil && userAuth != "" {
 		password, _ := opts.String("--password")
 		if password == "" {
@@ -324,6 +351,7 @@ func operatorNetworkLogin(ctx context.Context, opts docopt.Opts, apiUrl string) 
 		case loginResult = <-loginChannel:
 		}
 		if loginResult.Error != nil {
+			printAuthSteps(os.Stderr, loginResult.Error, lookupFailed())
 			return "", loginResult.Error
 		}
 		if loginResult.Result == nil || loginResult.Result.Error != nil {
@@ -364,6 +392,7 @@ func operatorNetworkLogin(ctx context.Context, opts docopt.Opts, apiUrl string) 
 	case authCodeResult = <-authCodeChannel:
 	}
 	if authCodeResult.Error != nil {
+		printAuthSteps(os.Stderr, authCodeResult.Error, lookupFailed())
 		return "", authCodeResult.Error
 	}
 	if authCodeResult.Result == nil || authCodeResult.Result.Error != nil {

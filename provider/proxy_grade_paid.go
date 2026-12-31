@@ -85,6 +85,7 @@ func runPaidProxyGradeOnce(ctx context.Context, apiHost string, apiPort uint16) 
 	// borderline middle, which grows toward the cap. These are set here (not in
 	// the shared proxy_probe.json) because URL admission must keep its own
 	// stage-0 + full-width behavior unchanged.
+	var batch probeAddress
 	probeCfg.Stage0Liveness = true
 	if probeCfg.MinSampleWidth <= 0 || probeCfg.MinSampleWidth >= probeCfg.SampleWidth {
 		probeCfg.MinSampleWidth = 6
@@ -303,7 +304,7 @@ func runPaidProxyGradeOnce(ctx context.Context, apiHost string, apiPort uint16) 
 				snapshotGradedAt: t.snapshotGradedAt,
 				user:             t.user,
 				password:         t.password,
-				table:            probeTableThroughProxy(ctx, t.addr, t.user, t.password, apiHost, apiPort, probeCfg),
+				table:            batch.probeTable(ctx, t.addr, t.user, t.password, apiHost, apiPort, probeCfg),
 			}
 		}(i, t)
 	}

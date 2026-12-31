@@ -42,12 +42,28 @@ type NodeSnapshot struct {
 	Resources        SnapshotResources      `json:"resources"`
 	IdleHint         *string                `json:"idle_hint,omitempty"`
 	StateReason      *string                `json:"state_reason,omitempty"`
+	// Offline says why the node cannot get online and what to try. Nil while it
+	// is online, and from a provider that predates it.
+	Offline *SnapshotOffline `json:"offline,omitempty"`
 	// Traffic is billable versus total bytes. Nil from a provider that
 	// predates it.
 	Traffic *SnapshotTraffic `json:"traffic,omitempty"`
 	// Actions are the provider's newest operator and capacity actions, oldest
 	// first. Nil from a provider that predates them.
 	Actions []SnapshotAction `json:"actions,omitempty"`
+}
+
+// SnapshotOffline mirrors the provider's offline notice.
+type SnapshotOffline struct {
+	Since   time.Time             `json:"since"`
+	Problem string                `json:"problem"`
+	Steps   []SnapshotOfflineStep `json:"steps,omitempty"`
+}
+
+// SnapshotOfflineStep is one setting to try and what it reveals.
+type SnapshotOfflineStep struct {
+	Do      string `json:"do"`
+	Reveals string `json:"reveals"`
 }
 
 // SnapshotAction is one entry of the provider's operator feed. Seq counts up for
