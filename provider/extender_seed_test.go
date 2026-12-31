@@ -234,9 +234,9 @@ func TestExtenderSeedRecoveryPassesStaleExtenders(t *testing.T) {
 	now := time.Now()
 	space.recovery.now = func() time.Time { return now }
 	space.recovery.jitter = func(backoff time.Duration) time.Duration { return backoff }
-	on, attempts, successes := true, uint64(0), uint64(0)
+	on, attempts := true, uint64(0)
 	space.recovery.recoveryOn = func() bool { return on }
-	space.recovery.relayCounts = func() (uint64, uint64) { return attempts, successes }
+	space.recovery.relayFailures = func() uint64 { return attempts }
 	space.recovery.step(ctx)
 	if space.fetches.Load() != 1 || space.directory.UsableCount(0) == 0 {
 		t.Fatal("no usable extender to start with")
@@ -257,7 +257,7 @@ func TestExtenderSeedRecoveryPassesStaleExtenders(t *testing.T) {
 	if space.fetches.Load() != 3 {
 		t.Fatal("not asked after the backoff")
 	}
-	successes += 1
+	attempts = 0
 	now = now.Add(time.Hour)
 	space.recovery.step(ctx)
 	if space.fetches.Load() != 3 {

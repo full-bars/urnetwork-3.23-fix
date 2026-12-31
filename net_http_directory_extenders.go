@@ -42,8 +42,7 @@ type ExtenderFallback struct {
 	end        context.CancelFunc
 	strategies map[weak.Pointer[ClientStrategy]]bool
 
-	attempts  atomic.Uint64
-	successes atomic.Uint64
+	attempts, successes, failures uint64
 }
 
 // NewExtenderFallback takes the directory as a function, which is called only
@@ -62,6 +61,7 @@ func (self *ExtenderFallback) SetEnabled(enabled bool) bool {
 		if enabled == previous {
 			return previous
 		}
+		self.attempts, self.successes, self.failures = 0, 0, 0
 		if enabled {
 			self.session, self.end = context.WithCancel(context.Background())
 			return previous
@@ -87,7 +87,51 @@ func (self *ExtenderFallback) Enabled() bool {
 
 // Counts are the requests tried through an extender and those that worked.
 func (self *ExtenderFallback) Counts() (attempts uint64, successes uint64) {
-	return self.attempts.Load(), self.successes.Load()
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return self.attempts, self.successes
+}
+
+func (self *ExtenderFallback) ConsecutiveFailures() uint64 {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return self.failures
+}
+
+// Only the owner of a logical HTTP call records its outcome. Probes and
+// losing carriers may still be running when the call returns.
+type relayRequest struct {
+	fallback *ExtenderFallback
+	session  context.Context
+	tried    atomic.Bool
+}
+
+func (self *ClientStrategy) relayRequest() *relayRequest {
+	f := self.settings.ExtenderFallback
+	return &relayRequest{fallback: f, session: f.currentSession()}
+}
+func (r *relayRequest) attempted(d *clientDialer) {
+	if d.fromDirectory && d.relaySession == r.session {
+		r.tried.Store(true)
+	}
+}
+func (r *relayRequest) finish(result *evalResult) {
+	if !r.tried.Load() || r.session == nil {
+		return
+	}
+	f := r.fallback
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	if f.session != r.session {
+		return
+	}
+	f.attempts++
+	if result != nil && result.err == nil {
+		f.successes++
+		f.failures = 0
+	} else {
+		f.failures++
+	}
 }
 
 func (self *ExtenderFallback) currentSession() context.Context {
@@ -174,8 +218,6 @@ func (self *ClientStrategy) relayContext(ctx context.Context, dialer *clientDial
 	if !dialer.fromDirectory {
 		return ctx, func(error) {}
 	}
-	fallback := self.settings.ExtenderFallback
-	fallback.attempts.Add(1)
 	relayCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(dialer.relaySession, cancel)
 	if dialer.relaySession.Err() != nil {
@@ -184,9 +226,6 @@ func (self *ClientStrategy) relayContext(ctx context.Context, dialer *clientDial
 	return relayCtx, func(err error) {
 		stop()
 		cancel()
-		if err == nil {
-			fallback.successes.Add(1)
-		}
 		if dialer.relaySession.Err() != nil {
 			// this attempt may have rebuilt the pool after the drop
 			dialer.Close()

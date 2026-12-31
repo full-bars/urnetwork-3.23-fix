@@ -124,8 +124,8 @@ type extenderSeedRecovery struct {
 	initialAttemptPending func() bool
 	// true while connection_recovery is on
 	recoveryOn func() bool
-	// requests tried over an extender, and those that worked
-	relayCounts func() (attempts uint64, successes uint64)
+	// completed consecutive failures in this consent session
+	relayFailures func() uint64
 	// wakes the network client once a seed made an extender usable
 	wake func()
 
@@ -142,10 +142,6 @@ type extenderSeedRecovery struct {
 	lastMirrorValue string
 	nextTime        time.Time
 	backoff         time.Duration
-
-	// the relay counts at the last success
-	relayAttempts  uint64
-	relaySuccesses uint64
 }
 
 // +-25 % of the backoff.
@@ -159,7 +155,7 @@ func newExtenderSeedRecovery(apiUrl string) *extenderSeedRecovery {
 		mirrorValue:           func() string { value, _ := globalControlState.get(extenderSeedMirrorsControlKey); return value },
 		initialAttemptPending: func() bool { return false },
 		recoveryOn:            globalConnectionRecovery.Enabled,
-		relayCounts:           globalConnectionRecovery.Counts,
+		relayFailures:         globalConnectionRecovery.ConsecutiveFailures,
 		wake:                  func() {},
 		bundledRootKeys:       bundledExtenderRootKeys,
 		now:                   time.Now,
@@ -246,12 +242,7 @@ func (s *extenderSeedRecovery) step(ctx context.Context) time.Duration {
 // relaysFailing reports whether the last requests over an extender all failed
 // while the operator permits them.
 func (s *extenderSeedRecovery) relaysFailing() bool {
-	attempts, successes := s.relayCounts()
-	if successes != s.relaySuccesses || !s.recoveryOn() {
-		s.relayAttempts, s.relaySuccesses = attempts, successes
-		return false
-	}
-	return extenderSeedFailedRelayRequests <= attempts-s.relayAttempts
+	return s.recoveryOn() && s.relayFailures() >= extenderSeedFailedRelayRequests
 }
 
 // pass applies the accepted bundle, then asks the mirrors, and reports whether

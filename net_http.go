@@ -1364,6 +1364,10 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 		expandedDialers := []*clientDialer{}
 		if apiRequest || !self.usesExtenderDirectory() {
 			expandedDialers, _ = self.expandExtenderDialers()
+			if !apiRequest {
+				// A live grant may have arrived between the check and expansion.
+				expandedDialers = slices.DeleteFunc(expandedDialers, func(d *clientDialer) bool { return d.fromDirectory })
+			}
 		}
 		if 0 < len(expandedDialers) {
 			p := pendingDirect + pendingExtender
@@ -1475,6 +1479,20 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 			return
 		}
 	}, handleCancel)
+
+	// A single mint must not spend its only write discovering a dead
+	// direct route. Race harmless hellos and commit to the winner once.
+	if ctx.Value(singlePostAttemptKey{}) == true && self.relayReady() {
+		winner := self.parallelEval(handleCtx, helloEval)
+		if winner == nil {
+			return nil
+		}
+		defer winner.Close()
+		if winner.err != nil || winner.dialer == nil {
+			return nil
+		}
+		return eval(handleCtx, winner.dialer)
+	}
 
 	// once per request: later passes must not give direct a new share
 	directCtx, directCancel := self.directPhase(handleCtx)
@@ -1621,7 +1639,9 @@ func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Clie
 }
 
 func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, error) {
+	logical := self.relayRequest()
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
+		logical.attempted(dialer)
 		handleCtx, relayDone := self.relayContext(handleCtx, dialer)
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
@@ -1657,6 +1677,7 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 	}
 
 	result, evalErr := self.parallelEvalErr(request.Context(), eval, false)
+	logical.finish(result)
 	if result == nil {
 		self.noteBackendRequest(request.Context().Err(), nil, evalErr)
 		return nil, evalErr
@@ -1669,6 +1690,11 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 	return self.httpSerial(request, helloRequest, 0)
 }
 func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http.Request, requestTimeout time.Duration) (*httpResult, error) {
+	logical := self.relayRequest()
+	if helloRequest != nil && request.Context().Value(singlePostAttemptKey{}) == true && self.settings.ExtenderFallback != nil {
+		helloRequest = helloRequest.Clone(helloRequest.Context())
+		helloRequest.Header.Del("Authorization")
+	}
 	// in this order:
 	// 1. try all dialers that previously worked sequentially
 	// 2. retest and expand dialers using get of the hello request.
@@ -1689,6 +1715,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	noReplay := self.usesExtenderDirectory()
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
+		logical.attempted(dialer)
 		handleCtx, relayDone := self.relayContext(handleCtx, dialer)
 		httpClient := self.httpClientForDialer(dialer)
 		if requestTimeout > 0 {
@@ -1743,6 +1770,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		return result
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
+		logical.attempted(dialer)
 		handleCtx, relayDone := self.relayContext(handleCtx, dialer)
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
@@ -1773,6 +1801,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	}
 
 	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)
+	logical.finish(result)
 	if result == nil {
 		lastErrMutex.Lock()
 		cause := lastErr
