@@ -1,7 +1,6 @@
 package urnettools
 
 import (
-	"errors"
 	"fmt"
 	"github.com/urnetwork/connect"
 	"io"
@@ -401,10 +400,12 @@ func cmdSet(args []string, force, dryRun bool) error {
 	canonical, _ := canonicalControlKey(key)
 	code, parseErr := connect.ParseIngressCountryCode(rest[1])
 	if canonical == "connection_region" && parseErr == nil && code != "" {
-		backup, _, _, backupErr := queryControlOverride(p, "dns_backup")
+		// An unreadable value must not stop the operator from setting a region.
+		// The backups then count as on, which names the most recipients.
+		backup, _, _, _ := queryControlOverride(p, "dns_backup")
 		servers, _, _, serverErr := queryControlOverride(p, "dns_servers")
-		if backupErr != nil || serverErr != nil {
-			return errors.Join(backupErr, serverErr)
+		if serverErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: dns-servers could not be read, so the list below may miss your own servers: %v\n", serverErr)
 		}
 		fmt.Fprint(os.Stderr, resolverNotice(code, !strings.EqualFold(backup, "off"), servers))
 	}
@@ -456,6 +457,8 @@ Direct and relay attempts may overlap. A relay can see your public address and t
 The platform still receives your login over encrypted HTTPS.
 A seed service can see who asks for its list.
 This does not hide your provider or guarantee it can carry traffic.
+It helps only when a relay is known. The provider learns relays while it is online, or from
+extender-seed-mirrors. One-shot commands such as auth never use a relay.
 `
 	case "extender_seed_mirrors":
 		if value == "off" || value == "" {
@@ -471,7 +474,7 @@ This does not hide your provider or guarantee it can carry traffic.
 			return "Turning the region off can expose platform names to your network through plain DNS.\n"
 		}
 		return `This setting does not hide your provider. Your network can see which addresses you
-contact and may see the platform name.
+contact and may see the platform name. The DNS transport shows a platform name in its packets.
 The platform names are looked up over encrypted DNS only. If no encrypted DNS server
 answers, a direct connection may fail. A SOCKS5 proxy may receive and resolve the
 name by configuration or after encrypted DNS fails. An unencrypted proxy connection

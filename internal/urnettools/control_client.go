@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -854,13 +855,10 @@ func applyDnsSettings(stateDir string) error {
 	if backupErr != nil {
 		backupErr = fmt.Errorf("dns_backup setting could not be read, falling back to the default: %w", backupErr)
 	}
-	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
-	if err == nil {
-		if found && strings.TrimSpace(value) == "" {
-			err = errors.New("empty region")
-		} else {
-			err = connect.SetIngressCountryCode(value)
-		}
+	err := applyConnectionRegionSetting(stateDir)
+	if base, ok := operatorBaseStateDir(stateDir); ok && err == nil && connect.IngressCountryCode() == "" {
+		// the region of the base install covers its operators, as in the provider
+		err = applyConnectionRegionSetting(base)
 	}
 	if err != nil {
 		connect.RequireEncryptedPlatformDNS()
@@ -870,6 +868,27 @@ func applyDnsSettings(stateDir string) error {
 		return fmt.Errorf("%w; %w", backupErr, err)
 	}
 	return errors.Join(backupErr, err)
+}
+
+func applyConnectionRegionSetting(stateDir string) error {
+	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
+	if err != nil {
+		return err
+	}
+	if found && strings.TrimSpace(value) == "" {
+		return errors.New("empty region")
+	}
+	return connect.SetIngressCountryCode(value)
+}
+
+// operatorBaseStateDir is the base install of an --all-operators child, whose
+// state directory is <base>/operators/<domain>/.urnetwork.
+func operatorBaseStateDir(stateDir string) (string, bool) {
+	operators := filepath.Dir(filepath.Dir(filepath.Clean(stateDir)))
+	base := filepath.Dir(operators)
+	ok := filepath.Base(filepath.Clean(stateDir)) == ".urnetwork" &&
+		filepath.Base(operators) == "operators" && filepath.Base(base) == ".urnetwork"
+	return base, ok
 }
 
 // applyDnsBackupSetting makes a one-shot command that builds its own connect
@@ -903,7 +922,15 @@ func checkConnectionClaims(p Provider) error {
 		return err
 	}
 	for _, name := range names {
-		if strings.HasPrefix(name, "pending_overrides.claimed.") {
+		if !strings.HasPrefix(name, "pending_overrides.claimed.") {
+			continue
+		}
+		// a batch without this key says nothing about it
+		data, err := readProviderFile(p, name, maxStateFileBytes)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err == nil && bytes.Contains(data, []byte("connection_region")) {
 			return errors.New("provider has an unfinished settings merge")
 		}
 	}
@@ -924,6 +951,10 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 	if dialErr == nil && resp.OK && resp.Found {
 		return resp.Value, "socket", true, nil
 	}
+	if canonicalKey == "connection_region" && dialErr == nil && resp.OK {
+		// the running provider answered that no region is set
+		return "", "socket", false, nil
+	}
 
 	// During a stopped or interrupted merge only the provider can match
 	// claim receipts and superseded keys. Do not infer "off" from a missing
@@ -937,12 +968,12 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 	if data, err := readProviderFile(p, "pending_overrides.json", maxStateFileBytes); err == nil {
 		var ops []pendingOp
 		parseErr := json.Unmarshal(data, &ops)
-		if canonicalKey == "connection_region" && (parseErr != nil || ops == nil) {
+		if canonicalKey == "connection_region" && parseErr != nil {
 			return "", "", false, errors.New("invalid pending_overrides.json")
 		}
 		if parseErr == nil {
 			for i := len(ops) - 1; i >= 0; i-- {
-				if canonicalKey == "connection_region" && (ops[i].Key == "" || ops[i].Op != "clear" && ops[i].Op != "set") {
+				if canonicalKey == "connection_region" && ops[i].Key == canonicalKey && ops[i].Op != "clear" && ops[i].Op != "set" {
 					return "", "", false, errors.New("invalid queued setting")
 				}
 				if ops[i].Key == canonicalKey {
