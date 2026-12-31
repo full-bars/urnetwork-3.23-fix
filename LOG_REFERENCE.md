@@ -917,6 +917,17 @@ A port that fails after it was bound is bound again by the provider, after about
 - `accept ... failed` is a shortage on the host, such as open files. The same listener is retried. Logged at most once a minute.
 - A refusal line names the carrier, the stage and the kind of failure. It holds no client address and no host name the client asked for.
 
+### Carrier changes in the last 5 minutes
+
+Carrier losses and recoveries are counted, not logged one by one. At most one line is written every 5 minutes. The window starts at the first change. A window with no change writes nothing. The pending counts are written when the extender role stops.
+
+```
+🌉✅ [extender] carrier changes in the last 5 minutes: tcp 443 lost 1, recovered 1 (up now); udp 53 lost 2, recovered 1 (down now).
+```
+
+- The carriers are `tcp 443`, `udp 443`, `udp 4053`, `udp 53` and `webrtc`. Only the carriers that changed appear.
+- `(up now)` or `(down now)` shows the state at the end of the window. The line starts with `🌉⚠️` when a carrier is down at the end.
+
 ### Extender setup
 
 `urnet-tools extender setup` inspects TCP 443 occupancy, the selected low-port route and the host firewall. It prints exact commands and asks before applying them. Only explicit `--yes` (`-y`) or `--force` approval allows non-interactive changes. UDP 53 is optional and user-managed; setup does not open it. On firewalld, setup plans runtime and permanent rules separately and does not reload the service. When setup adds `cap_net_bind_service`, it preserves the binary's existing file capabilities.

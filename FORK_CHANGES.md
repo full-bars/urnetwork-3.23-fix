@@ -35,6 +35,17 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Top 200 auto-signing, camouflage role, seed mirrors and own DNS servers (2026-12-30)
+
+- A running provider signs its Top 200 binding by itself. It asks the server with jitter whether its network chose it, checks the binding, signs with the client key and saves the result (`provider/fleet_auto.go`). The fleet hotkey never reaches the host. `--no-fleet-auto-sign` and `URNETWORK_FLEET_AUTO_SIGN=0` turn it off. `provider fleet leave` and `provider fleet reset` are the manual end and restart of a binding.
+- The extender runs a camouflage role on the TCP carrier (`extender/extender.go`, `provider/extender_camouflage.go`). The `extender_camouflage` setting is on by default. The borrowed-name list bundled in this build is empty, so no key is published and the splice stays off.
+- `extender_seed_mirrors` holds https mirrors of the signed extender seed. The provider asks them only when no extender in its directory is usable and the platform does not answer (`provider/extender_seed.go`). None is set by default.
+- `dns_servers` takes DoH urls and plain ip addresses from the operator. A DoH url is asked before the default servers. A plain ip address replaces the built-in plain DNS servers. `off` clears the list (`provider/control_socket.go`, `provider/control_state.go`).
+- Backup DoH servers (`dns_backup`) and the peer send window clamp (`send_window_peer_limit`) are live settings, on by default. `send_window_growth` is a live beta setting, off by default.
+- See `docs/Configuration.md` for the keys and `docs/Extender.md` for the extender roles.
+
+---
+
 ## Proxy doctor held-proxy tests (2026-12-30)
 
 - `urnet-tools proxy doctor` tests held proxies (held by a cap or by the client limit) through the proxy itself: TCP connect, SOCKS5 handshake and auth, DNS through the proxy, and three small HTTP GETs with timing, about 3 KB per tested proxy. 20 or fewer held proxies are all tested; more are sampled at random across sources (10 percent, at least 20 and at most 50), and `--test-all` tests every held proxy. The report says which step failed and how many were tested (new files `internal/urnettools/proxy_doctor_probe.go` and `proxy_doctor_probe_test.go`).
