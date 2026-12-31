@@ -30,7 +30,7 @@ Both are cross-compiled from one Go source — the shell↔PowerShell drift is g
 | `stop` | Stop the provider's systemd unit. Target a specific provider with target flags. |
 | `restart` | Restart the provider's systemd unit. Confirm-gated (`-f`/`--force` skips prompt). |
 | `reinstall [target]` | Cleanly reinstall provider binary (delegates to latest updater). |
-| `uninstall [target]` | Uninstall provider, unit files, and optional state. Confirm-gated. |
+| `uninstall [target]` | Uninstall provider, unit files, and optional state. Confirm-gated. On Unix it also removes the command links (`urnet-tools`, `urnetwork`, `provider`, `urtop`, `urlogs`) and the `urnetwork-provider` PATH block that point into this install, from `~/.local/bin`, `/usr/local/bin`, `~/.bashrc`, `~/.profile` and `~/.zshrc`. Links and blocks of another install stay. |
 | `update [--all] [--include <list>] [--exclude <list>] [--tag <tag>] [--digest <sha256>] [--url <url>]` | Update provider(s) to the latest release, check digest, swap binary, and restart unit. |
 | `hotswap` (`hot-swap`) | Zero-downtime in-process binary reload: hands live service to a verified candidate with no restart. Requires a `Type=notify` unit; see the deep-dive below. |
 | `self-update` (`selfupdate`) | Update the tool binary itself without touching running providers. |

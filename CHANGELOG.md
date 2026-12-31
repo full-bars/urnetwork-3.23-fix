@@ -103,7 +103,11 @@
 
 ### Fixed
 
+- **Uninstall removes the command links and PATH lines the installer added.** `urnet-tools uninstall` and the Linux uninstall script remove the links `urnet-tools`, `urnetwork`, `provider`, `urtop` and `urlogs` that point into the install. They look in `~/.local/bin` and `/usr/local/bin`. They also remove each `# == urnetwork-provider start` to `# == urnetwork-provider end` block that names the install, from `~/.bashrc`, `~/.profile` and `~/.zshrc`. Links and blocks of another install stay. A block with no end line stays. The Linux script accepts `-y`, `--yes`, `-f` and `--force`.
 - **Adding proxies no longer turns H3 off.** A node that gains proxies while running goes back to the `h3` default, `direct` (or `on` with `URNETWORK_H3`). Before, it applied `off` until the next restart. `urnet-tools unset h3` on a direct-only node now gives `on`, the same as a restart.
+- **A flapping proxy waits longer before it reconnects.** A proxy that keeps dropping and reconnecting backs off up to 15 minutes between tries.
+- **The transfer control ping is off by default.** The platform ignores it, and it used data on every idle proxy.
+- **`urnet-tools optimize` keeps higher limits you set.** It writes a kernel or service limit as the larger of its value and the live one. It leaves a sysctl out when another file already sets at least its value. It leaves timeouts and the port range alone when you set them. Before, a sysctl file could override a higher value of yours, and the default file limit could be lowered.
 - **Failed extender probes no longer flood the log.** The first failure is written once. After that, at most one line in 5 minutes counts them by cause, such as `network unreachable`, `timeout` or `refused`, for all proxies together. Before, a provider with many proxies wrote hundreds of lines a minute.
 - **A large proxy pool no longer looks all dead.** A tile that holds many proxies shows live ones first. It shows `dead` only when all of its proxies are dead. The legend has the exact count of each state.
 - **Held proxies are counted once.** The heat map no longer counts a proxy held by the platform as parked too.

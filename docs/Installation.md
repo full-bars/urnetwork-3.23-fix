@@ -60,6 +60,8 @@ Uninstall:
 curl -fSsL https://dl.fullbars.xyz/uninstall.sh | sh
 ```
 
+The Linux uninstall script also removes the command links (`urnet-tools`, `urnetwork`, `provider`, `urtop`, `urlogs`) that point into the install, from `~/.local/bin` and `/usr/local/bin`. It removes the `# == urnetwork-provider start` to `end` PATH block that names the install from `~/.bashrc`, `~/.profile` and `~/.zshrc`. Links and blocks of another install stay. The script takes `-y` (also `--yes`, `-f`, `--force`) and asks nothing.
+
 ### 🧰 What the installer needs on the host
 
 All five OS installers create a private temporary work directory (honoring `TMPDIR` on Unix and `TEMP` on Windows), check free space against the measured release size (with a 1 GiB advisory threshold), and extract only the host's `provider` binary (plus `urnet-tools` when present) instead of unpacking other platforms from the archive. The temporary work directory is removed on exit.
