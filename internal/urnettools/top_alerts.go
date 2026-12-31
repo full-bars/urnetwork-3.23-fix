@@ -27,7 +27,7 @@ func topAlerts(s *NodeSnapshot, e ExtenderReading, in *NodeInternals, now time.T
 		}
 		if s.Offline != nil {
 			// status has the steps and what each one reveals
-			add("offline", topBad, "Cannot get online. "+sanitizeTerminalText(s.Offline.Problem, 0), "what to try: urnet-tools status")
+			add("offline", topBad, "Direct connection offline. "+sanitizeTerminalText(s.Offline.Problem, 0), "what to try: urnet-tools status")
 		}
 		if s.State == "degraded" {
 			parked := ""

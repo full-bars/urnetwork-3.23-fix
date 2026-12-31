@@ -1,9 +1,12 @@
 package urnettools
 
 import (
+	"errors"
 	"fmt"
 	"github.com/urnetwork/connect"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -263,9 +266,9 @@ var setKeyHelps = []string{
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams too (default: on, needs h3-datagram). Both ends must support sending. Falls back to the reliable stream if congested or blackholed",
 	"  tls-hello           go|chrome     which TLS ClientHello new connections present (default: chrome). chrome: a Chrome browser hello, which a filtering network is less likely to single out. go: Go's own hello. on and off also work: on is chrome, off is go. Live, no restart: only new dials change and open connections keep their handshake. Clearing returns to URNETWORK_TLS_HELLO (go or chrome). 'set tls-hello go' is the kill switch",
 	"  dns-servers         <list>|off    your own DNS servers, comma separated: https DoH urls and ip addresses. A DoH url is asked before the default DoH servers. An ip address is a plain DNS server (port 53) that replaces the built-in plain DNS servers (9.9.9.10, 1.1.1.1, 1.0.0.1, 185.222.222.222, 45.11.45.11), which answer when DoH cannot. The defaults stay as DoH servers. Each server asked learns the names. Live, no restart",
-	"  connection-region   cn|ir|kz|ru|off  the country this machine connects from (default: off). The provider then looks up the platform names over DNS over HTTPS only. For cn and ru it asks that country's DoH servers first. There is no plain DNS fallback: if no encrypted server answers, the provider stays offline and says so. Plain addresses in dns-servers, and DoH urls with a host name, are ignored for these names. The choice stays on this machine. It does not hide the provider. The local network still sees the platform's address, and the name in the TLS handshake unless ECH is used. Live, no restart",
+	"  connection-region   cn|ir|kz|ru|off  the country this machine connects from (default: off). The provider then looks up the platform names over DNS over HTTPS only. For cn and ru it asks that country's DoH servers first. There is no plain DNS fallback: without a usable address the direct connection may stay offline. Plain addresses in dns-servers, and DoH urls with a host name, are ignored for these names. The choice stays on this machine. It does not hide the provider. The local network still sees the platform's address, and the name in the TLS handshake unless ECH is used. Live, no restart",
 	"  connection-recovery on|off        let sign-in and API requests go through an extender relay when the direct connection fails (default: off). A relay learns this machine's public address and that it contacts the platform. It cannot read the requests. Traffic, the extender role and proxies never use it, so earning still needs the direct connection. off ends such requests at once. Live, no restart",
-	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the five default ones responds (default: on). Never asked while a default one works. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs, and names the extender looks up for others go only to DNS4EU and AdGuard. off turns off all five. Each server asked learns the names. Live, no restart. One-shot commands read it when they start, and claim-daemon reads it only when it starts",
+	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the five default ones responds (default: on). Never asked while a default one works. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs, and names the extender looks up for others go only to DNS4EU and AdGuard. off disables the backup list. Regional choices still apply. Each server asked learns the names. Live, no restart. One-shot commands read it when they start, and claim-daemon reads it only when it starts",
 	"  baseline            on|off        record behavior, transport split, and lifetime counters to baseline.jsonl every 15m for 'baseline show|compare' (default: on)",
 	"  pprof               on|off|<ip:port>  loopback pprof server for goroutine, heap, and thread profiles (default: on at 127.0.0.1:6060)",
 	"  proxy-audit         on|off        grade proxies and park failing ones (default: off). Observe mode by default (logs verdicts only). Parks failing proxies only when hot-restart is also on",
@@ -281,7 +284,7 @@ var setKeyHelps = []string{
 	"  extender-udp4053    on|off        DNS carrier on UDP 4053 (default: on)",
 	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on, requires bind permission)",
 	"  extender-camouflage on|off        authenticated camouflage on the extender's tcp carrier, splice off (default: on)",
-	"  extender-seed-mirrors <urls>|off  https mirrors of the signed extender seed, comma separated, each url or url@ip[:port] (default: none). Used only when no extender is usable and the platform does not answer",
+	"  extender-seed-mirrors <urls>|off  https mirrors of the signed extender seed, comma separated, each url or url@ip[:port] (default: none). May be contacted even with recovery off when no relay is known, or after repeated relay failures with recovery on. The service sees your public address and list request",
 }
 
 // treatsOffAsClear reports whether `set <key> off` is turned into a generic
@@ -395,6 +398,16 @@ func cmdSet(args []string, force, dryRun bool) error {
 	if len(rest) > 2 {
 		return fmt.Errorf("set takes <key> [<value>|off] (got %v)", rest[1:])
 	}
+	canonical, _ := canonicalControlKey(key)
+	code, parseErr := connect.ParseIngressCountryCode(rest[1])
+	if canonical == "connection_region" && parseErr == nil && code != "" {
+		backup, _, _, backupErr := queryControlOverride(p, "dns_backup")
+		servers, _, _, serverErr := queryControlOverride(p, "dns_servers")
+		if backupErr != nil || serverErr != nil {
+			return errors.Join(backupErr, serverErr)
+		}
+		fmt.Fprint(os.Stderr, resolverNotice(code, !strings.EqualFold(backup, "off"), servers))
+	}
 	printConnectionNotice(os.Stderr, key, rest[1])
 	// Gate before mutating the state dir, like the other single-target write
 	// commands (audit line to stderr even under -f; explicit yes otherwise).
@@ -408,6 +421,26 @@ func cmdSet(args []string, force, dryRun bool) error {
 	return applySetOverride(p, key, rest[1], dryRun)
 }
 
+func resolverNotice(code string, backup bool, custom string) string {
+	names := "Cloudflare, Quad9, DNS.SB"
+	switch code {
+	case "cn":
+		names = "AliDNS, DNSPod/Tencent (regional), " + names
+	case "ru":
+		names = "Yandex (regional), " + names
+	}
+	if backup {
+		names += ", backups AliDNS, DNSPod, Yandex, DNS4EU and AdGuard"
+	}
+	servers, _ := connect.ParseDnsServers(custom)
+	for _, endpoint := range servers.DohUrls {
+		if u, err := url.Parse(endpoint); err == nil && net.ParseIP(u.Hostname()) != nil {
+			names += ", " + u.Host
+		}
+	}
+	return "Encrypted DNS services may see your public address and the names you ask for. Possible recipients include " + names + ".\n"
+}
+
 // connectionNotice is what the operator should know before a connection setting
 // is turned on. It is printed before the confirmation, and with -f too.
 func connectionNotice(key string, value string) string {
@@ -419,19 +452,30 @@ func connectionNotice(key string, value string) string {
 			return ""
 		}
 		return `Your network can see direct attempts and which relay or seed service you contact.
-A relay can see your public address and the platform you contact.
+Direct and relay attempts may overlap. A relay can see your public address and the platform you contact.
 The platform still receives your login over encrypted HTTPS.
 A seed service can see who asks for its list.
 This does not hide your provider or guarantee it can carry traffic.
 `
-	case "connection_region":
-		if code, err := connect.ParseIngressCountryCode(value); err != nil || code == "" {
+	case "extender_seed_mirrors":
+		if value == "off" || value == "" {
 			return ""
+		}
+		return "This separately permits list requests, even with recovery off. The list service sees your public address and request.\n"
+	case "connection_region":
+		code, err := connect.ParseIngressCountryCode(value)
+		if err != nil {
+			return ""
+		}
+		if code == "" {
+			return "Turning the region off can expose platform names to your network through plain DNS.\n"
 		}
 		return `This setting does not hide your provider. Your network can see which addresses you
 contact and may see the platform name.
 The platform names are looked up over encrypted DNS only. If no encrypted DNS server
-answers, the provider stays offline.
+answers, a direct connection may fail. A SOCKS5 proxy may receive and resolve the
+name by configuration or after encrypted DNS fails. An unencrypted proxy connection
+can expose it on the way. The proxy's own DNS may be plain.
 The direct slot can publish your address, accept incoming connections and send other
 people's traffic from your connection. A proxy list still leaves the direct slot active
 by default.
@@ -481,6 +525,9 @@ func cmdUnset(args []string, force, dryRun bool) error {
 		if elevated, err := maybeElevateForCrossUser("unset", p, args, force, dryRun); elevated {
 			return err
 		}
+	}
+	if canonicalKey == "connection_region" {
+		printConnectionNotice(os.Stderr, key, "off")
 	}
 	ok, err = confirmGate(fmt.Sprintf("unset %s on %s", key, providerLabel(p)), p, force, dryRun)
 	if err != nil {

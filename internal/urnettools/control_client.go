@@ -855,11 +855,16 @@ func applyDnsSettings(stateDir string) error {
 		backupErr = fmt.Errorf("dns_backup setting could not be read, falling back to the default: %w", backupErr)
 	}
 	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
-	if err == nil && found {
-		err = connect.SetIngressCountryCode(value)
+	if err == nil {
+		if found && strings.TrimSpace(value) == "" {
+			err = errors.New("empty region")
+		} else {
+			err = connect.SetIngressCountryCode(value)
+		}
 	}
 	if err != nil {
-		err = fmt.Errorf("connection_region setting could not be read, so this command may ask for the platform names in plain DNS: %w", err)
+		connect.RequireEncryptedPlatformDNS()
+		err = fmt.Errorf("cannot read connection_region, using encrypted DNS only: %w", err)
 	}
 	if backupErr != nil && err != nil {
 		return fmt.Errorf("%w; %w", backupErr, err)
@@ -882,6 +887,29 @@ func applyDnsBackupSetting(stateDir string) error {
 	return nil
 }
 
+func checkConnectionClaims(p Provider) error {
+	h, err := openProviderStateDir(p)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	dir, err := h.list()
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name, "pending_overrides.claimed.") {
+			return errors.New("provider has an unfinished settings merge")
+		}
+	}
+	return nil
+}
+
 // queryControlOverride retrieves the current value for canonicalKey on provider p. Checks the socket first, then pending_overrides.json, then legacy files.
 func queryControlOverride(p Provider, canonicalKey string) (value string, source string, found bool, err error) {
 	if p.StateDir == "" {
@@ -897,11 +925,26 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		return resp.Value, "socket", true, nil
 	}
 
+	// During a stopped or interrupted merge only the provider can match
+	// claim receipts and superseded keys. Do not infer "off" from a missing
+	// fresh queue at that point.
+	if canonicalKey == "connection_region" {
+		if err := checkConnectionClaims(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", "", false, err
+		}
+	}
 	// Check pending_overrides.json
 	if data, err := readProviderFile(p, "pending_overrides.json", maxStateFileBytes); err == nil {
 		var ops []pendingOp
-		if json.Unmarshal(data, &ops) == nil {
+		parseErr := json.Unmarshal(data, &ops)
+		if canonicalKey == "connection_region" && (parseErr != nil || ops == nil) {
+			return "", "", false, errors.New("invalid pending_overrides.json")
+		}
+		if parseErr == nil {
 			for i := len(ops) - 1; i >= 0; i-- {
+				if canonicalKey == "connection_region" && (ops[i].Key == "" || ops[i].Op != "clear" && ops[i].Op != "set") {
+					return "", "", false, errors.New("invalid queued setting")
+				}
 				if ops[i].Key == canonicalKey {
 					if ops[i].Op == "clear" {
 						return "", "pending", false, nil
@@ -910,6 +953,8 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 				}
 			}
 		}
+	} else if canonicalKey == "connection_region" && !errors.Is(err, fs.ErrNotExist) {
+		return "", "", false, err
 	}
 
 	// Then the provider's own persisted record. A value set live is written to

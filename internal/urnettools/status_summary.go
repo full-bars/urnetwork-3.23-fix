@@ -174,7 +174,7 @@ func offlineRows(offline *SnapshotOffline) []statusRow {
 			name = ""
 		}
 	}
-	add("Offline", "This node cannot get online. "+offline.Problem)
+	add("Offline", "The direct connection is offline. "+offline.Problem)
 	for i, step := range offline.Steps {
 		add(fmt.Sprintf("Try %d", i+1), step.Do)
 		add("Reveals", step.Reveals)

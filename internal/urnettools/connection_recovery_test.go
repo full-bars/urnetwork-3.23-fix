@@ -8,7 +8,7 @@ import (
 )
 
 // Turning recovery on, or setting a region, says what it reveals first. Turning
-// either off says nothing.
+// a region off warns about plain DNS.
 func TestConnectionNotices(t *testing.T) {
 	for _, test := range []struct {
 		key, value string
@@ -18,7 +18,7 @@ func TestConnectionNotices(t *testing.T) {
 		{"connection_recovery", "ON", []string{"A relay can see your public address"}},
 		{"connection-recovery", "off", nil},
 		{"connection-region", "ir", []string{"does not hide your provider", "encrypted DNS only", "direct slot"}},
-		{"connection-region", "off", nil},
+		{"connection-region", "off", []string{"plain DNS"}},
 		{"connection-region", "zz", nil},
 		{"dns-backup", "on", nil},
 	} {
@@ -60,7 +60,7 @@ func TestOfflineNoticeInStatusAndTop(t *testing.T) {
 		t.Fatal(err)
 	}
 	words := strings.Join(strings.Fields(strings.ReplaceAll(out.String(), "* ", " ")), " ")
-	for _, want := range []string{"cannot get online. Sign-in to the platform timed out.", "Try 1 urnet-tools set connection-recovery on", reveals} {
+	for _, want := range []string{"direct connection is offline. Sign-in to the platform timed out.", "Try 1 urnet-tools set connection-recovery on", reveals} {
 		if !strings.Contains(words, want) {
 			t.Errorf("status misses %q:\n%s", want, out)
 		}
