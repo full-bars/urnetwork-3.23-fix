@@ -203,18 +203,12 @@ func useStoredConnectionRegion() {
 // may take a new region meanwhile, so it reads the region from the files. Its
 // recovery permission ends, because a withdrawal can no longer reach it.
 // Accepted changes finish first. A command that was still being read cannot
-// change these two keys later.
+// persist a stale snapshot, even if it only changes an unrelated key.
 func (s *controlState) setHandoff(retiring bool) {
 	release := s.holdMutations()
 	defer release()
 	s.handoff = retiring
 	applyConnectionPolicy(s, retiring)
-}
-
-// refusesInHandoff reports whether a change of key would be lost here. Losing
-// one of these two would break a promise about what is revealed.
-func (s *controlState) refusesInHandoff(key string) bool {
-	return s.handoff && (key == connectionRegionKey || key == connectionRecoveryKey)
 }
 
 // applyConnectionPolicy replays both connection settings. shared is true while

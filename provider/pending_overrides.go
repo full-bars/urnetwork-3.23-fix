@@ -1111,3 +1111,59 @@ func mergePendingOverridesAtStartup(state *controlState) {
 		}
 	}
 }
+
+// The parent still writes the entire state during candidate preflight. Only
+// read the queue through the shared region source until the listener is ours.
+func prepareStartupOverrides(state *controlState, loadErr error, candidate bool) {
+	if candidate {
+		return
+	}
+	doubt := readConnectionDoubt(state, loadErr)
+	mergePendingOverridesAtStartup(state)
+	doubt.settle(state, true)
+}
+
+// startTakeoverControl distinguishes an actual bind from a background retry.
+// A delayed bind must reload before serving mutations too. Keep recovery
+// disabled for this run if the initial bind failed or the ACK was lost.
+func startTakeoverControl(ctx context.Context, state *controlState, acknowledged bool, beforeServe func(*controlState)) (func(), error) {
+	release := state.holdMutations()
+	defer release()
+	if beforeServe != nil {
+		defer beforeServe(state)
+	}
+	state.setLifetimeContext(ctx)
+	b, err := newControlSocketBinder(state)
+	if err != nil {
+		return nil, err
+	}
+	initial := b.ln != nil
+	first := true
+	b.hold = state.holdMutations
+	b.afterBind = func() {
+		if state.handoff {
+			return
+		}
+		if !first {
+			applyQueueOnceControlSocketListens(state, time.Time{})
+			return
+		}
+		first = false
+		reloaded, err := loadControlState()
+		if err != nil {
+			tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", err)
+		} else {
+			// Other slots already hold the state pointer.
+			state.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
+		}
+		prepareStartupOverrides(state, err, false)
+		applyStartupSettings(state, !initial || !acknowledged)
+		markHotSwapTakeover()
+	}
+	if initial {
+		b.afterBind()
+	} else {
+		tlog("[control] takeover waiting for control socket, connection_recovery stays off until restart\n")
+	}
+	return b.startSupervision(ctx), nil
+}

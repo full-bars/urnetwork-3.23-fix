@@ -39,9 +39,7 @@ func startRegionProvider(t *testing.T, shared bool) *controlState {
 	if err != nil {
 		state = newControlState()
 	}
-	doubt := readConnectionDoubt(state, err)
-	mergePendingOverridesAtStartup(state)
-	doubt.settle(state, !shared)
+	prepareStartupOverrides(state, err, shared)
 	applyConnectionPolicy(state, shared)
 	return state
 }
@@ -162,9 +160,6 @@ func TestRegionOffHandoffKeepsTheHostResolver(t *testing.T) {
 	parent.setHandoff(true)
 	if code := connect.IngressCountryCode(); code != "" {
 		t.Fatalf("retiring parent: %q", code)
-	}
-	if response := handleControlRequest(parent, controlRequest{Cmd: "set", Key: "node_name", Value: "x"}); !response.OK {
-		t.Fatalf("an unrelated setting was refused: %+v", response)
 	}
 	startRegionProvider(t, true)
 	if code := connect.IngressCountryCode(); code != "" {
@@ -443,5 +438,50 @@ func TestAuthStepsWithoutAnAnswer(t *testing.T) {
 	printAuthSteps(&out, context.Canceled, false)
 	if out.Len() != 0 {
 		t.Errorf("steps after an answer: %s", &out)
+	}
+}
+
+func TestRegionCandidateWaitsForOwnership(t *testing.T) {
+	resetRegionPolicy(t)
+	path := setControlHome(t)
+	release := holdSocket(t, path)
+	defer release()
+	dir := filepath.Dir(path)
+	writeRegionFile(t, dir, "provider_state.json", `{"connection_recovery":"on"}`)
+	writeRegionFile(t, dir, controlQueueFile, `[{"op":"set","key":"connection_region","value":"ir"}]`)
+	state := startRegionProvider(t, true)
+	check := func() {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(dir, controlQueueFile)); err != nil {
+			t.Fatal(err)
+		}
+		if connect.IngressCountryCode() != "ir" || globalConnectionRecovery.Enabled() {
+			t.Fatal("candidate took ownership")
+		}
+	}
+	check()
+	cleanup, err := startTakeoverControl(t.Context(), state, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	check()
+}
+
+func TestRegionRetiredWriterCannotRestoreGrant(t *testing.T) {
+	resetRegionPolicy(t)
+	dir := filepath.Join(withTempHome(t), ".urnetwork")
+	writeRegionFile(t, dir, "provider_state.json", `{"connection_recovery":"on"}`)
+	parent := startRegionProvider(t, false)
+	parent.setHandoff(true)
+	writeRegionFile(t, dir, "provider_state.json", `{"connection_region":"ir","connection_recovery":"off"}`)
+	for _, req := range []controlRequest{{Cmd: "get", Key: connectionRegionKey}, {Cmd: "set", Key: "node_name", Value: "late"}, {Cmd: "clear", Key: "node_name"}, {Cmd: "audit", Action: "on"}} {
+		if handleControlRequest(parent, req).OK {
+			t.Errorf("retired writer accepted %+v", req)
+		}
+	}
+	got, err := loadControlState()
+	if err != nil || connectionRecoveryValue(got) != "off" || connectionRegionValue(got) != "ir" {
+		t.Fatal("successor settings lost", err)
 	}
 }

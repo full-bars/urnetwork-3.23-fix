@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -3624,9 +3623,7 @@ func provide(opts docopt.Opts) {
 	// socket for new commands. This must run in the normal startup path —
 	// not just the HotSwap candidate path (see merge in hotswap branch).
 	queueMergedAt := time.Now()
-	doubt := readConnectionDoubt(globalControlState, loadErr)
-	mergePendingOverridesAtStartup(globalControlState)
-	doubt.settle(globalControlState, !isHotSwapCandidate)
+	prepareStartupOverrides(globalControlState, loadErr, isHotSwapCandidate)
 	applyStartupSettings(globalControlState, isHotSwapCandidate)
 	initPersistentErrors()
 	// Restore the cumulative /metrics counters (traffic, transports,
@@ -4686,35 +4683,6 @@ func provide(opts docopt.Opts) {
 					// pending_overrides.json, which the merge below consumes.
 					waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)
 
-					// Reload persisted control state now, not the snapshot loaded at
-					// candidate spawn time: the parent still owned provider_state.json
-					// and could accept `urnet-tools set` (and its own control socket)
-					// for the whole pre-flight+drain window. A command that landed
-					// there after this candidate started but before it reaches this
-					// point would otherwise be silently dropped — the promoted
-					// candidate would bind its own socket on the stale snapshot.
-					reloaded, reloadErr := loadControlState()
-					if reloadErr != nil {
-						tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", reloadErr)
-					} else {
-						// Adopt the reloaded values in place rather than
-						// reassigning globalControlState itself: other proxy
-						// goroutines call globalControlState.get(...) (e.g.
-						// hotRestartEnabled) concurrently with this takeover, and
-						// swapping the pointer out from under them is an
-						// unsynchronized race distinct from anything s.mu
-						// protects.
-						globalControlState.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
-					}
-					takeoverDoubt := readConnectionDoubt(globalControlState, reloadErr)
-					// this process's first merge may have consumed the bad value
-					takeoverDoubt.region = cmp.Or(takeoverDoubt.region, doubt.region)
-					takeoverDoubt.recovery = cmp.Or(takeoverDoubt.recovery, doubt.recovery)
-					mergePendingOverridesAtStartup(globalControlState)
-					takeoverDoubt.settle(globalControlState, true)
-					// the connection settings stay shared until the socket is ours
-					applyStartupSettings(globalControlState, true)
-
 					// The parent flushed its final audit entries before the
 					// takeover message; this ring was loaded at spawn time and
 					// predates that write, so pull them in now. Without this the
@@ -4728,17 +4696,14 @@ func provide(opts docopt.Opts) {
 						reconcileAuditRingAfterHandoff(ctx, HotSwapDrainTimeout+auditReconcileGrace)
 					})
 
-					startMetricsAfterTakeover(globalControlState)
+					// Only a successful bind lets us consume the parent's queue.
+					cleanup, bindErr := startTakeoverControl(ctx, globalControlState, !candidateAckFailed, startMetricsAfterTakeover)
 					// The candidate restored the counter store at spawn time, before
 					// the parent's final flush. Catch up to it and only now become
 					// the store's writer.
 					startMetricsCountersAfterTakeover(ctx)
 
-					// Bind control socket now that the parent yielded its listener.
-					// The helper merges the queue again after the bind with socket
-					// mutations held back, so a command queued while the parent
-					// still held the socket cannot be overwritten by an older op.
-					if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
+					if err := bindErr; err != nil {
 						tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
 						connect.RecordError(connect.ErrorControl, "control socket failed to start on takeover")
 						if connectionRecoveryValue(globalControlState) == "on" {
@@ -4749,13 +4714,6 @@ func provide(opts docopt.Opts) {
 						setQuiesceHook(nil)
 					} else {
 						cleanupControlSocket = cleanup
-						if !candidateAckFailed {
-							globalControlState.setHandoff(false)
-						}
-						// Takeover is complete and this process owns the
-						// socket: stamp it so the version reply proves the
-						// handoff to update verification.
-						markHotSwapTakeover()
 						// Same nil-out wrapper as the parent path: quiesce once,
 						// then this process's socket is no longer ours to remove.
 						setQuiesceHook(func() {

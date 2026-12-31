@@ -397,6 +397,10 @@ func startControlSocketHooked(ctx context.Context, state *controlState, hold fun
 		return nil, err
 	}
 	b.hold, b.afterBind = hold, afterBind
+	return b.startSupervision(ctx), nil
+}
+
+func (b *controlSocketBinder) startSupervision(ctx context.Context) func() {
 	go b.supervise(ctx)
 
 	// cleanup is idempotent: the hotswap commit point quiesces this socket
@@ -412,7 +416,7 @@ func startControlSocketHooked(ctx context.Context, state *controlState, hold fun
 			}
 		})
 	}
-	return cleanup, nil
+	return cleanup
 }
 
 // removeStaleSocket removes path if nothing is actually listening on it —
@@ -1103,6 +1107,17 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		// A tool must not read a preflight snapshot or a tentative off
+		// that a failed persist will roll back.
+		if req.Key == connectionRegionKey {
+			state.beginMutation()
+			defer state.endMutation()
+			if state.handoff {
+				return controlResponse{Error: "takeover in progress"}
+			}
+			state.txMu.Lock()
+			defer state.txMu.Unlock()
+		}
 		value, found := state.get(req.Key)
 		if !controlKeys[req.Key] {
 			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
@@ -1149,7 +1164,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// queued op.
 		state.beginMutation()
 		defer state.endMutation()
-		if state.refusesInHandoff(req.Key) {
+		if state.handoff {
 			return controlResponse{Error: "takeover in progress, retry on the new provider"}
 		}
 		// Drain the queued backlog under the queue lock before this write, and
@@ -1261,7 +1276,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		state.beginMutation()
 		defer state.endMutation()
-		if state.refusesInHandoff(req.Key) {
+		if state.handoff {
 			return controlResponse{Error: "takeover in progress, retry on the new provider"}
 		}
 		// Same drain as "set": the queued backlog lands under this lock before
@@ -1381,6 +1396,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// the mutation mark holds it against a listen-time merge.
 			state.beginMutation()
 			defer state.endMutation()
+			if state.handoff {
+				return controlResponse{Error: "takeover in progress, retry on the new provider"}
+			}
 			// Same drain as "set": the audit switch is a mutation, and a queued
 			// value it does not drain would be replayed over it on the next
 			// start.
