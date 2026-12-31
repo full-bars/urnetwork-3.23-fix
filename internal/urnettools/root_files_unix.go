@@ -177,6 +177,8 @@ func checkInstallOwner(p Provider, a *fileAccount) error {
 		return nil
 	case runner == nil && p.PID > 0 && p.User != "root" && processUID(p.PID) == a.uid:
 		return nil // the uid has no name in the password file
+	case p.User == "root" && p.PID > 0 && isProviderBuild("/proc/"+strconv.Itoa(p.PID)+"/exe"):
+		return nil // root chose this path itself, on a NAS often below a 0777 share
 	case p.PID == 0 && (p.User == "root" || p.User == ""):
 		return nil // a stopped service that root or the caller's own home named
 	}
@@ -194,9 +196,6 @@ func checkInstallOwner(p Provider, a *fileAccount) error {
 	build := false
 	if err := a.run(func() error { build = isProviderBuild(p.Binary); return nil }); err != nil {
 		return err
-	}
-	if !build && p.User == "root" {
-		return checkRootProcess(p)
 	}
 	if !build {
 		return fmt.Errorf("refusing to replace %s: it belongs to uid %d, another account runs it, and it is not a URnetwork provider build. If a provider belongs there, run the installer again", p.Binary, a.uid)

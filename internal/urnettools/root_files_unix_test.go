@@ -479,21 +479,31 @@ func TestUpdateOfAProviderInAnotherAccountsDirectory(t *testing.T) {
 		pid        int
 		ok         bool
 	}{
-		{provider, other, 1 << 30, true},                             // a service account
-		{provider, "root", 1 << 30, true},                            // root runs it
-		{notes, strconv.Itoa(testUID), 1 << 30, true},                // its own damaged file
-		{notes, "root", 0, true},                                     // a stopped service of root
-		{notes, other, 1 << 30, false},                               // not a provider
-		{notes, "", 1 << 30, false},                                  // the same without a name
-		{filepath.Join(home, "missing"), other, 1 << 30, false},      // would create a file
-		{filepath.Join(attacker, "l/urnetwork"), other, 1, false},    // can lead elsewhere later
-		{filepath.Join(attacker, "l/urnetwork"), "root", 1, false},   // the same
-		{filepath.Join(attacker, "l/urnetwork"), "", 1 << 30, false}, // the same
+		{provider, other, 1 << 30, true},                                 // a service account
+		{provider, "root", 1 << 30, true},                                // root runs it
+		{notes, strconv.Itoa(testUID), 1 << 30, true},                    // its own damaged file
+		{notes, "root", 0, true},                                         // a stopped service of root
+		{notes, other, 1 << 30, false},                                   // not a provider
+		{notes, "", 1 << 30, false},                                      // the same without a name
+		{filepath.Join(home, "missing"), other, 1 << 30, false},          // would create a file
+		{filepath.Join(attacker, "l/urnetwork"), other, 1 << 30, false},  // can lead elsewhere later
+		{filepath.Join(attacker, "l/urnetwork"), "root", 1 << 30, false}, // the same
+		{filepath.Join(attacker, "l/urnetwork"), "", 1 << 30, false},     // the same
 	} {
 		a, err := accountForBinary(Provider{Binary: c.path, User: c.user, PID: c.pid})
 		if (err == nil) != c.ok || c.ok && (a == nil || a.uid != testUID) {
 			t.Errorf("%s as %q: %+v, %v", c.path, c.user, a, err)
 		}
+	}
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		return
+	}
+	// root's own provider on a share that everyone can write
+	if err := os.Chmod(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := accountForBinary(Provider{Binary: provider, User: "root", PID: os.Getpid()}); err != nil || a == nil || a.uid != testUID {
+		t.Errorf("a provider of root on a shared directory: %+v, %v", a, err)
 	}
 }
 
