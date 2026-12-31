@@ -529,6 +529,10 @@ func loadControlState() (*controlState, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadControlStateFrom(path)
+}
+
+func loadControlStateFrom(path string) (*controlState, error) {
 	s := newControlState()
 	data, err := os.ReadFile(path)
 	if err != nil {

@@ -116,4 +116,17 @@ func (c *proxyIPv4STUNCache) forget(server string) {
 	}
 }
 
-var defaultProxyIPv4STUNCache = newProxyIPv4STUNCache(time.Now, net.DefaultResolver.LookupIP)
+var defaultProxyIPv4STUNCache = newProxyIPv4STUNCache(time.Now, lookupSTUNHost)
+
+// A STUN server under a platform domain follows the connection region.
+func lookupSTUNHost(ctx context.Context, network string, host string) ([]net.IP, error) {
+	if !connect.IsPlatformName(host) {
+		return net.DefaultResolver.LookupIP(ctx, network, host)
+	}
+	addrs, err := connect.LookupPlatformNetIP(ctx, network, host)
+	ips := make([]net.IP, len(addrs))
+	for i, addr := range addrs {
+		ips[i] = addr.AsSlice()
+	}
+	return ips, err
+}

@@ -428,7 +428,7 @@ func removeStaleSocket(path string) error {
 		return err
 	}
 
-	conn, err := net.DialTimeout("unix", path, controlSocketDialTimeout)
+	conn, err := net.Dial("unix", path)
 	if err == nil {
 		conn.Close()
 		return fmt.Errorf("control socket %s already has a live listener (%w); is another provider instance running?", path, errControlSocketLive)
@@ -1149,7 +1149,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// queued op.
 		state.beginMutation()
 		defer state.endMutation()
-		if state.handoff {
+		if state.refusesInHandoff(req.Key) {
 			return controlResponse{Error: "takeover in progress, retry on the new provider"}
 		}
 		// Drain the queued backlog under the queue lock before this write, and
@@ -1261,7 +1261,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		state.beginMutation()
 		defer state.endMutation()
-		if state.handoff {
+		if state.refusesInHandoff(req.Key) {
 			return controlResponse{Error: "takeover in progress, retry on the new provider"}
 		}
 		// Same drain as "set": the queued backlog lands under this lock before
@@ -1381,9 +1381,6 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// the mutation mark holds it against a listen-time merge.
 			state.beginMutation()
 			defer state.endMutation()
-			if state.handoff {
-				return controlResponse{Error: "takeover in progress, retry on the new provider"}
-			}
 			// Same drain as "set": the audit switch is a mutation, and a queued
 			// value it does not drain would be replayed over it on the next
 			// start.
@@ -1613,7 +1610,7 @@ func dialControlSocketTimeout(req controlRequest, timeout time.Duration) (contro
 	if err != nil {
 		return controlResponse{}, err
 	}
-	conn, err := net.DialTimeout("unix", path, controlSocketDialTimeout)
+	conn, err := net.Dial("unix", path)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
 			return controlResponse{}, errNoProvider
@@ -1810,7 +1807,7 @@ var applyLiveSideEffect = func(key, value string) error {
 	case "dns_servers":
 		return applyDnsServers(value)
 	case "connection_region":
-		return applyConnectionRegion(value)
+		applyConnectionRegion(value)
 	case "connection_recovery":
 		applyConnectionRecovery(value)
 	case "dns_backup":
@@ -2109,7 +2106,9 @@ func applyPersistedRuntimeTuning(state *controlState) {
 	applyStartupSettings(state, false)
 }
 
-func applyStartupSettings(state *controlState, candidate bool) {
+// applyStartupSettings is the replay. shared is true in a hot swap candidate,
+// which does not own the connection settings yet.
+func applyStartupSettings(state *controlState, shared bool) {
 	// first, so the settings below log at the chosen level
 	if err := applyLiveSideEffect("log_level", resolveLogLevel(state)); err != nil {
 		tlog("[control] failed to apply log_level: %s\n", err)
@@ -2205,7 +2204,7 @@ func applyStartupSettings(state *controlState, candidate bool) {
 	if err := applyLiveSideEffect("dns_backup", dnsBackupValue(state)); err != nil {
 		tlog("[control] failed to apply dns_backup: %s\n", err)
 	}
-	applyConnectionPolicy(state, candidate)
+	applyConnectionPolicy(state, shared)
 	// smart_dialer is restart-required (it is not in liveEffectKeys), so this
 	// startup replay is the only thing that hands the persisted value to the
 	// dialer. A `set` on a running provider persists and reports needs_restart;
@@ -2273,23 +2272,24 @@ func persistedRuntimeTuningActive(key string) bool {
 // socket after the candidate's snapshot is dropped, and removeStaleSocket would
 // (correctly) refuse to steal a still-live listener — leaving the promoted
 // candidate with no control socket. A false "still listening" (parent between
-// CLOSE and unlink) only delays briefly. On timeout the candidate cancels.
-func waitForControlSocketRelease(timeout time.Duration) bool {
+// CLOSE and unlink) only delays briefly; the caller treats a timeout as
+// proceed-anyway (the merge below is best-effort like all control reloads).
+func waitForControlSocketRelease(timeout time.Duration) {
 	path, err := controlSocketPath()
 	if err != nil {
-		return false
+		return
 	}
 	deadline := time.Now().Add(timeout)
 	for {
-		conn, err := net.DialTimeout("unix", path, controlSocketDialTimeout)
+		conn, err := net.Dial("unix", path)
 		if err != nil {
-			// ENOENT / ECONNREFUSED: not listening anymore, or gone.
-			return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+			// ENOENT / EINVAL / ECONNREFUSED: not listening anymore, or gone.
+			return
 		}
 		conn.Close()
 		if time.Now().After(deadline) {
-			tlog("[control] timed out waiting for parent to release control socket after takeover\n")
-			return false
+			tlog("[control] timed out waiting for parent to release control socket after takeover; proceeding anyway\n")
+			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

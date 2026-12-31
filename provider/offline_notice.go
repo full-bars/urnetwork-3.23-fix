@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -41,16 +43,20 @@ type offlineFacts struct {
 	onlineProxies int
 	recoveryOn    bool
 	mirrorsSet    bool
+	// recovery is on and there is no relay for it to use
+	noRelays bool
 }
 
 func currentOfflineFacts() offlineFacts {
 	mirrors, _ := globalControlState.get(extenderSeedMirrorsControlKey)
 	parsed, _ := parseExtenderSeedMirrors(mirrors)
+	relays, relaysKnown := knownRelays()
 	return offlineFacts{
 		regionSet:     connect.IngressCountryCode() != "",
 		onlineProxies: len(connect.ProxyPoolSnapshotExcluding(trimHeldSnapshot()).Online),
 		recoveryOn:    globalConnectionRecovery.Enabled(),
 		mirrorsSet:    0 < len(parsed),
+		noRelays:      relaysKnown && relays == 0,
 	}
 }
 
@@ -132,33 +138,67 @@ func (n *offlineNotice) report() *OfflineReport {
 	}
 	facts := n.facts()
 	report := &OfflineReport{Since: since}
-	add := func(do, reveals string) { report.Steps = append(report.Steps, OfflineStep{Do: do, Reveals: reveals}) }
 	if signedIn {
-		report.Problem = "Sign-in worked. The direct connection that carries traffic is down. A sign-in relay cannot fix this."
-		add("Check firewall rules or try another network you trust.", "That network can see the platform address and may see its name.")
+		report.Problem = "Sign-in worked, but the connection that carries traffic is down. The platform may be restarting. A sign-in relay cannot fix this."
+		report.Steps = []OfflineStep{{
+			Do:      "Wait a few minutes first. If it stays down, check your firewall rules or try another network you trust.",
+			Reveals: "Waiting reveals nothing new. Another network can see the platform address and may see its name.",
+		}}
 	} else {
-		report.Problem = "Sign-in to the platform failed."
-		if facts.regionSet && dnsFailed {
-			report.Problem = "We couldn't get a usable platform address over encrypted DNS."
-		}
-		add("Check your internet connection and system clock first.", "Checking local settings sends nothing to a relay.")
-		if !facts.regionSet {
-			add(fmt.Sprintf("Try urnet-tools set connection-region <code> if you connect from %s.", strings.Join(connect.IngressCountryCodes(), ", ")), "Encrypted DNS services see your public address and the names you ask for.")
-		}
-		if !facts.regionSet || dnsFailed {
-			add("Try urnet-tools set dns-servers https://<ip>/dns-query with an encrypted DNS service you trust.", "That service sees your public address and the names you ask for. Built-in services may also be asked. Turning the region off can expose those names to your network.")
-		}
-		if !facts.recoveryOn {
-			add("If you trust a relay, urnet-tools set connection-recovery on lets it carry sign-in and API requests.", "It sees your public address and the platform. HTTPS protects your login. Your network can still see direct attempts and the relay.")
-		}
-		if !facts.mirrorsSet {
-			add("A relay needs a saved address or a trusted list. To use a list, run urnet-tools set extender-seed-mirrors <url>.", "The list service sees your address and the request, even with recovery off.")
-		}
+		report.Problem, report.Steps = signInSteps(facts, dnsFailed)
 	}
 	if facts.onlineProxies > 0 {
 		report.Problem += fmt.Sprintf(" Online proxy slots: %d.", facts.onlineProxies)
 	}
 	return report
+}
+
+// signInSteps is what to try when the platform cannot be reached to sign in.
+// The free steps come first, because the platform itself may be down.
+func signInSteps(facts offlineFacts, dnsFailed bool) (problem string, steps []OfflineStep) {
+	add := func(do, reveals string) { steps = append(steps, OfflineStep{Do: do, Reveals: reveals}) }
+	problem = "Sign-in to the platform failed. The platform may be down, or your network may block it."
+	if facts.regionSet && dnsFailed {
+		problem = "We couldn't get a usable platform address over encrypted DNS."
+	}
+	add("Wait a few minutes first. Then check your internet connection, firewall and system clock.", "Nothing new.")
+	if !facts.regionSet {
+		add(fmt.Sprintf("Try urnet-tools set connection-region <code> if you connect from %s. It stops plain DNS for the platform names, so this node stays offline if your network blocks encrypted DNS. Undo it with connection-region off.", strings.Join(connect.IngressCountryCodes(), ", ")),
+			"Encrypted DNS services see your public address and the names you ask for.")
+	}
+	if !facts.regionSet || dnsFailed {
+		add("Try urnet-tools set dns-servers https://<ip>/dns-query with an encrypted DNS service you trust.", "That service sees your public address and the names you ask for. Built-in services may also be asked.")
+	}
+	if facts.regionSet && dnsFailed {
+		add("If your network blocks encrypted DNS, urnet-tools set connection-region off allows plain DNS again.", "Your network can then read the platform names you look up.")
+	}
+	if !facts.recoveryOn {
+		add("If you trust a relay, urnet-tools set connection-recovery on lets it carry sign-in and API requests.", "It sees your public address and the platform. HTTPS protects your login. Your network can still see direct attempts and the relay.")
+	}
+	if !facts.mirrorsSet && (!facts.recoveryOn || facts.noRelays) {
+		add("A relay needs a saved address or a trusted list. To use a list, run urnet-tools set extender-seed-mirrors <url>.", "The list service sees your address and the request, even with recovery off.")
+	}
+	return
+}
+
+// printAuthSteps tells the operator of a sign-in command what to try when the
+// platform gave no answer. Such a command never uses a relay, so it says that
+// in place of the recovery steps.
+func printAuthSteps(out io.Writer, err error, dnsFailed bool) {
+	var status *connect.HttpStatusError
+	if err == nil || errors.As(err, &status) || errors.Is(err, context.Canceled) {
+		return
+	}
+	facts := offlineFacts{regionSet: connect.IngressCountryCode() != "", recoveryOn: true}
+	problem, steps := signInSteps(facts, dnsFailed)
+	steps = append(steps, OfflineStep{
+		Do:      "If the platform is blocked here, sign in from another network you trust. This command never uses a relay, even with connection-recovery on.",
+		Reveals: "That network can see the platform address and may see its name.",
+	})
+	fmt.Fprintf(out, "%s\n", problem)
+	for i, step := range steps {
+		fmt.Fprintf(out, "Try %d: %s\n       What it reveals: %s\n", i+1, step.Do, step.Reveals)
+	}
 }
 
 // watch observes connected until ctx ends.

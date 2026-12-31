@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/urfoundation/sn/protocol"
@@ -20,75 +21,247 @@ import (
 	"github.com/urnetwork/connect/hotkeywallet"
 )
 
-func TestRegionCommandPolicy(t *testing.T) {
-	for _, tc := range []struct{ file, data string }{
-		{"provider_state.json", "{"},
-		{"provider_state.json", `{"version":2,"values":{"connection_region":"bad"}}`},
-		{"provider_state.json", `{"connection_region":null}`},
-		{"pending_overrides.json", "{"},
-		{"pending_overrides.json", "null"},
-		{"pending_overrides.json", `[{"key":"connection_region","op":"set","value":"bad"}]`},
+// writeRegionFile puts one control file in a temporary home's state directory.
+func writeRegionFile(t *testing.T, dir string, file string, data string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// startRegionProvider is the settings part of a provider start.
+func startRegionProvider(t *testing.T, shared bool) *controlState {
+	t.Helper()
+	state, err := loadControlState()
+	if err != nil {
+		state = newControlState()
+	}
+	doubt := readConnectionDoubt(state, err)
+	mergePendingOverridesAtStartup(state)
+	doubt.settle(state, !shared)
+	applyConnectionPolicy(state, shared)
+	return state
+}
+
+func resetRegionPolicy(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		followStoredRegion.Store(false)
+		appliedRegion.Store(nil)
+		connect.SetIngressSource(nil)
+		connect.SetIngressCountryCode("")
+		globalConnectionRecovery.SetEnabled(false)
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+// A setting that cannot be read is never "off", in a command, at a start, and
+// at every later start. The provider still starts.
+func TestRegionUnreadableSettings(t *testing.T) {
+	for _, tc := range []struct{ name, file, data string }{
+		{"damaged state", "provider_state.json", "{"},
+		{"empty state", "provider_state.json", ""},
+		{"value of a newer build", "provider_state.json", `{"version":2,"values":{"connection_region":"bad"}}`},
+		{"null value", "provider_state.json", `{"connection_region":null}`},
+		{"damaged queue", "pending_overrides.json", "{"},
+		{"empty queue", "pending_overrides.json", ""},
+		{"bad queued value", "pending_overrides.json", `[{"key":"connection_region","op":"set","value":"bad"}]`},
 	} {
-		t.Run(tc.file, func(t *testing.T) {
-			setTestConnectionRegion(t, "")
+		t.Run(tc.name, func(t *testing.T) {
+			resetRegionPolicy(t)
 			dir := filepath.Join(withTempHome(t), ".urnetwork")
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.data), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := checkedConnectionState(); err == nil {
-				t.Fatal("startup accepted unknown settings")
-			}
+			writeRegionFile(t, dir, tc.file, tc.data)
 			initTlsHelloForCommand()
-			if connect.IngressCountryCode() == "" || globalConnectionRecovery.Enabled() {
+			if connect.IngressCountryCode() != unknownRegion || globalConnectionRecovery.Enabled() {
 				t.Fatal("unsafe command policy")
+			}
+			for start := range 3 {
+				state := startRegionProvider(t, false)
+				if code := connect.IngressCountryCode(); code != unknownRegion {
+					t.Fatalf("start %d: region %q", start, code)
+				}
+				// another setting must not lose it
+				state.set("node_name", "test")
+				if err := state.persist(); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
 }
 
-func TestRegionHandoff(t *testing.T) {
-	withTempHome(t)
-	setTestConnectionRegion(t, "")
-	t.Cleanup(func() { globalConnectionRecovery.SetEnabled(false) })
-	old := newControlState()
-	old.set(connectionRecoveryKey, "on")
-	applyConnectionPolicy(old, true)
-	if connect.IngressCountryCode() == "" || globalConnectionRecovery.Enabled() {
-		t.Fatal("stale preflight grant")
+// The operator's next choice ends the doubt, also when it was queued.
+func TestRegionUnreadableStateTakesAQueuedChoice(t *testing.T) {
+	for queued, want := range map[string]string{
+		`[{"key":"connection_region","op":"clear"}]`:            "",
+		`[{"key":"connection_region","op":"set","value":"ru"}]`: "ru",
+	} {
+		resetRegionPolicy(t)
+		dir := filepath.Join(withTempHome(t), ".urnetwork")
+		writeRegionFile(t, dir, "provider_state.json", "{")
+		writeRegionFile(t, dir, "pending_overrides.json", queued)
+		if code := storedConnectionRegion(dir); code != want {
+			t.Errorf("command: %q, want %q", code, want)
+		}
+		startRegionProvider(t, false)
+		if code := connect.IngressCountryCode(); code != want {
+			t.Errorf("start: %q, want %q", code, want)
+		}
 	}
-	parent := newControlState()
-	parent.set(connectionRegionKey, "ru")
-	parent.set(connectionRecoveryKey, "off")
+}
+
+// Damage that says nothing about the region leaves a node without one on the
+// host resolver, as before this feature.
+func TestRegionOffIgnoresUnrelatedQueueDamage(t *testing.T) {
+	for file, data := range map[string]string{
+		"pending_overrides.claimed.00000000000000000001.0123456789abcdef0123456789abcdef": "{",
+		"pending_overrides.claimed.junk": "{",
+		"pending_overrides.json":         `[{"key":"no_such_key","op":"set","value":"x"},{"key":"node_name","op":"bad"}]`,
+	} {
+		resetRegionPolicy(t)
+		dir := filepath.Join(withTempHome(t), ".urnetwork")
+		writeRegionFile(t, dir, file, data)
+		if code := storedConnectionRegion(dir); code != "" {
+			t.Errorf("%s: command region %q", file, code)
+		}
+		startRegionProvider(t, false)
+		if code := connect.IngressCountryCode(); code != "" {
+			t.Errorf("%s: region %q", file, code)
+		}
+	}
+}
+
+// A queued withdrawal that cannot be read ends the permission.
+func TestRecoveryUnreadableWithdrawal(t *testing.T) {
+	resetRegionPolicy(t)
+	dir := filepath.Join(withTempHome(t), ".urnetwork")
+	writeRegionFile(t, dir, "provider_state.json", `{"version":2,"values":{"connection_recovery":"on"}}`)
+	startRegionProvider(t, false)
+	if !globalConnectionRecovery.Enabled() {
+		t.Fatal("the stored permission was not applied")
+	}
+	writeRegionFile(t, dir, "pending_overrides.json", `[{"key":"connection_recovery","op":"set","value":"of`)
+	startRegionProvider(t, false)
+	if globalConnectionRecovery.Enabled() {
+		t.Fatal("the permission outlived a change that could not be read")
+	}
+}
+
+// With no region, neither side of a takeover leaves the host resolver.
+func TestRegionOffHandoffKeepsTheHostResolver(t *testing.T) {
+	resetRegionPolicy(t)
+	withTempHome(t)
+	parent := startRegionProvider(t, false)
 	if err := parent.persist(); err != nil {
 		t.Fatal(err)
 	}
 	parent.setHandoff(true)
-	if handleControlRequest(parent, controlRequest{Cmd: "set", Key: connectionRecoveryKey, Value: "on"}).OK {
-		t.Fatal("retiring parent acknowledged a mutation")
+	if code := connect.IngressCountryCode(); code != "" {
+		t.Fatalf("retiring parent: %q", code)
 	}
-	fresh, err := checkedConnectionState()
-	if err != nil {
+	if response := handleControlRequest(parent, controlRequest{Cmd: "set", Key: "node_name", Value: "x"}); !response.OK {
+		t.Fatalf("an unrelated setting was refused: %+v", response)
+	}
+	startRegionProvider(t, true)
+	if code := connect.IngressCountryCode(); code != "" {
+		t.Fatalf("candidate: %q", code)
+	}
+}
+
+// While two processes share the settings, a new region counts at once, a stored
+// permission does not, and the retiring one accepts no change of either.
+func TestRegionHandoff(t *testing.T) {
+	resetRegionPolicy(t)
+	withTempHome(t)
+	owner := newControlState()
+	owner.set(connectionRecoveryKey, "on")
+	if err := owner.persist(); err != nil {
 		t.Fatal(err)
 	}
-	applyConnectionPolicy(fresh, false)
-	if connect.IngressCountryCode() != "ru" || globalConnectionRecovery.Enabled() {
-		t.Fatal("did not adopt revocation")
+	startRegionProvider(t, true)
+	if connect.IngressCountryCode() != "" || globalConnectionRecovery.Enabled() {
+		t.Fatal("candidate policy")
 	}
-	connect.SetIngressSource(standaloneRegion)
-	defer connect.SetIngressSource(nil)
-	parent.set(connectionRegionKey, "cn")
-	if err := parent.persist(); err != nil {
+	owner.set(connectionRegionKey, "cn")
+	if err := owner.persist(); err != nil {
 		t.Fatal(err)
 	}
-	if connect.IngressCountryCode() != "cn" {
-		t.Fatal("standalone command retained old policy")
+	if code := connect.IngressCountryCode(); code != "cn" {
+		t.Fatalf("the candidate kept an old region: %q", code)
+	}
+	owner.setHandoff(true)
+	for _, request := range []controlRequest{
+		{Cmd: "set", Key: connectionRecoveryKey, Value: "off"},
+		{Cmd: "clear", Key: connectionRegionKey},
+	} {
+		if handleControlRequest(owner, request).OK {
+			t.Fatalf("the retiring parent accepted %+v", request)
+		}
+	}
+	// a queued value that another command drains does not bring it back
+	applyLiveSideEffect(connectionRecoveryKey, "on")
+	if globalConnectionRecovery.Enabled() {
+		t.Fatal("the permission came back in the retiring parent")
+	}
+	// an abandoned takeover gives the settings back
+	owner.setHandoff(false)
+	if connect.IngressCountryCode() != "cn" || !globalConnectionRecovery.Enabled() {
+		t.Fatal("the parent did not take its settings back")
+	}
+	if !handleControlRequest(owner, controlRequest{Cmd: "set", Key: connectionRecoveryKey, Value: "off"}).OK || globalConnectionRecovery.Enabled() {
+		t.Fatal("the permission stayed on")
+	}
+}
+
+// An --all-operators child has its own state directory. The base region covers
+// it live, its own region wins, and the base permission does not reach it.
+func TestRegionReachesOperatorChildren(t *testing.T) {
+	resetRegionPolicy(t)
+	base := filepath.Join(withTempHome(t), ".urnetwork")
+	writeRegionFile(t, base, "provider_state.json", `{"version":2,"values":{"connection_recovery":"on"}}`)
+	child := operatorDirectory(base, "operator.example")
+	t.Setenv("HOME", child)
+	t.Setenv("USERPROFILE", child)
+	state := startRegionProvider(t, false)
+	if code := connect.IngressCountryCode(); code != "" {
+		t.Fatalf("region %q with none set", code)
+	}
+	if globalConnectionRecovery.Enabled() {
+		t.Fatal("the base permission reached a child")
+	}
+	// urnet-tools queues on the base install, which has no control socket
+	writeRegionFile(t, base, "pending_overrides.json", `[{"key":"connection_region","op":"set","value":"ir"}]`)
+	if code := connect.IngressCountryCode(); code != "ir" {
+		t.Fatalf("base region: %q", code)
+	}
+	if !handleControlRequest(state, controlRequest{Cmd: "set", Key: connectionRegionKey, Value: "cn"}).OK || connect.IngressCountryCode() != "cn" {
+		t.Fatal("the child's own region is not used")
+	}
+	if !handleControlRequest(state, controlRequest{Cmd: "clear", Key: connectionRegionKey}).OK || connect.IngressCountryCode() != "ir" {
+		t.Fatal("clearing the child's region dropped the base region")
+	}
+	writeRegionFile(t, base, "provider_state.json", "{")
+	writeRegionFile(t, base, "pending_overrides.json", "[]")
+	if code := connect.IngressCountryCode(); code != unknownRegion {
+		t.Fatalf("unreadable base: %q", code)
+	}
+	var out strings.Builder
+	writeRegionFile(t, base, "provider_state.json", `{"version":2,"values":{"connection_recovery":"on"}}`)
+	warnOperatorChildRecovery(base, &out)
+	if !strings.Contains(out.String(), "--state-dir") {
+		t.Fatalf("no note on recovery: %q", out.String())
 	}
 }
 
 func TestRegionProbeBatch(t *testing.T) {
+	synctest.Test(t, testRegionProbeBatch)
+}
+
+func testRegionProbeBatch(t *testing.T) {
 	var batch probeAddress
 	var calls atomic.Int32
 	start, release := make(chan struct{}), make(chan struct{})
@@ -111,6 +284,7 @@ func TestRegionProbeBatch(t *testing.T) {
 		})
 	}
 	<-start
+	synctest.Wait()
 	ctx, cancel := context.WithCancel(t.Context())
 	canceled := make(chan struct{})
 	go func() { defer close(canceled); batch.resolve(ctx, lookup) }()
@@ -118,9 +292,18 @@ func TestRegionProbeBatch(t *testing.T) {
 	<-canceled
 	close(release)
 	workers.Wait()
-	batch.resolve(t.Context(), lookup)
-	if calls.Load() != 1 {
-		t.Fatal("repeated failed resolution")
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d lookups for one wave of probes", n)
+	}
+	// a failure is not the answer for the rest of the batch
+	found := func(context.Context) net.IP { calls.Add(1); return net.IPv4(192, 0, 2, 1) }
+	for range 3 {
+		if batch.resolve(t.Context(), found) == nil {
+			t.Fatal("the batch kept a failed lookup")
+		}
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d lookups", n)
 	}
 }
 
@@ -176,7 +359,7 @@ func TestRegionTrafficNotice(t *testing.T) {
 	n.now = n.now.Add(offlineNoticeAfter)
 	n.observe(false)
 	r := n.report()
-	if r == nil || !strings.Contains(r.Problem, "Online proxy slots: 2") || len(r.Steps) != 1 || !strings.Contains(r.Steps[0].Do, "firewall") {
+	if r == nil || !strings.Contains(r.Problem, "Online proxy slots: 2") || len(r.Steps) != 1 || !strings.Contains(r.Steps[0].Do, "firewall") || !strings.Contains(r.Steps[0].Do, "Wait") {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -236,5 +419,29 @@ func TestRegionWalletWrites(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatalf("requests %v", seen)
+	}
+}
+
+// A sign-in command that got no answer says what to try. An answer of the
+// platform, such as a rejected code, needs no such steps.
+func TestAuthStepsWithoutAnAnswer(t *testing.T) {
+	setTestConnectionRegion(t, "ir")
+	var out strings.Builder
+	printAuthSteps(&out, errors.New("timeout"), true)
+	for _, want := range []string{"Wait", "set dns-servers", "connection-region off", "never uses a relay"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, &out)
+		}
+	}
+	for _, unwanted := range []string{"set connection-recovery on lets", "extender-seed-mirrors"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("offers %q, which does nothing here", unwanted)
+		}
+	}
+	out.Reset()
+	printAuthSteps(&out, &connect.HttpStatusError{StatusCode: 401}, false)
+	printAuthSteps(&out, context.Canceled, false)
+	if out.Len() != 0 {
+		t.Errorf("steps after an answer: %s", &out)
 	}
 }

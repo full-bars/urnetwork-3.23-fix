@@ -88,14 +88,8 @@ func initTlsHelloForCommand() {
 	if err := applyDnsServers(dnsServersValue(state)); err != nil {
 		tlog("[control] failed to apply dns_servers: %s\n", err)
 	}
-	regionErr := replayPendingKey(state, connectionRegionKey)
-	if errors.Is(regionErr, fs.ErrNotExist) {
-		regionErr = nil
-	}
-	if stateErr != nil || regionErr != nil || applyConnectionRegion(connectionRegionValue(state)) != nil {
-		restrictConnectionPolicy()
-		tlog("[control] Cannot read connection region. Using encrypted DNS only. Check provider_state.json and pending_overrides.json.\n")
-	}
+	// not from state: an unreadable region must not count as off
+	applyConnectionRegion(storedConnectionRegion(mustStateDir()))
 	queueErr := replayPendingKey(state, "dns_backup")
 	if errors.Is(queueErr, fs.ErrNotExist) {
 		queueErr = nil
@@ -129,27 +123,19 @@ func replayPendingTlsHello(state *controlState) error {
 // middle of the plan is returned so a caller can warn that the setting fell
 // back to its default.
 func replayPendingKey(state *controlState, key string) error {
-	if state == nil {
-		return nil
-	}
 	path, err := pendingOverridesPath()
 	if err != nil {
 		return err
 	}
-	snap := state.snapshotValues()
-	plan := planControlOverlay(filepath.Dir(path), snap.claims)
-	if key == connectionRegionKey || key == connectionRecoveryKey {
-		if len(plan.Skipped) > 0 || len(plan.Invalid) > 0 {
-			return fmt.Errorf("invalid queued control file")
-		}
-		for _, batch := range plan.Batches {
-			for _, op := range batch.Ops {
-				if op.Key == "" || op.Op != "set" && op.Op != "clear" || op.Key == key && (validateQueuedControlOp(op) != nil || op.Op == "set" && strings.TrimSpace(op.Value) == "") {
-					return fmt.Errorf("invalid queued connection setting")
-				}
-			}
-		}
+	return replayPendingKeyFrom(state, key, filepath.Dir(path))
+}
+
+func replayPendingKeyFrom(state *controlState, key string, dir string) error {
+	if state == nil {
+		return nil
 	}
+	snap := state.snapshotValues()
+	plan := planControlOverlay(dir, snap.claims)
 	overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
 	if value, ok := overlay[key]; ok {
 		if stored, exists := snap.values[key]; !exists || stored != value {

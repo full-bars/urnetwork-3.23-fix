@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -1043,7 +1044,8 @@ func main() {
 	daemon, _ := opts.Bool("claim-daemon")
 	daemonV2, _ := opts.Bool("claim-daemon-v2")
 	if daemon || daemonV2 {
-		connect.SetIngressSource(standaloneRegion)
+		// a daemon has no control socket, so it follows the stored setting
+		useStoredConnectionRegion()
 	}
 
 	// Support auth code via environment variable for Docker/dash-prefixed tokens.
@@ -1207,7 +1209,8 @@ func auth(opts docopt.Opts) {
 
 	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 
-	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
+	apiCtx, lookupFailed := connect.WithPlatformLookupReport(ctx)
+	api := connect.NewBringYourApi(apiCtx, clientStrategy, apiUrl)
 
 	var byJwt string
 	if userAuth, err := opts.String("--user_auth"); err == nil {
@@ -1240,6 +1243,7 @@ func auth(opts docopt.Opts) {
 		}
 
 		if loginResult.Error != nil {
+			printAuthSteps(os.Stderr, loginResult.Error, lookupFailed())
 			shmLogFatal(11, "authentication request failed: %v", loginResult.Error)
 		}
 		if loginResult.Result.Error != nil {
@@ -1291,6 +1295,7 @@ func auth(opts docopt.Opts) {
 		}
 
 		if authCodeLoginResult.Error != nil {
+			printAuthSteps(os.Stderr, authCodeLoginResult.Error, lookupFailed())
 			shmLogFatal(14, "authentication code request failed: %v", authCodeLoginResult.Error)
 		}
 		if authCodeLoginResult.Result.Error != nil {
@@ -3513,7 +3518,8 @@ func provide(opts docopt.Opts) {
 	var candidateAckErr error
 	if ipcFile, isChild := getHotSwapChildIPC(); isChild {
 		isHotSwapCandidate = true
-		restrictConnectionPolicy()
+		// the parent owns the settings until the takeover
+		applyConnectionPolicy(globalControlState, true)
 		metricsHandoffPending.Store(true)
 		hotSwapIPC = ipcFile
 		defer hotSwapIPC.Close()
@@ -3597,12 +3603,18 @@ func provide(opts docopt.Opts) {
 	// writer goroutine doesn't drop the tail of the log (proxy_health_log.go).
 	defer flushRetentionEvents()
 
-	// Do not turn an unreadable privacy setting into an absent one.
+	// Load any settings a previous run of this provider persisted via the
+	// control socket, then open the socket so `urnet-tools` can change them
+	// live without a restart. The provider is the only writer of
+	// provider_state.json; a load failure here just means we start with no
+	// socket-set overrides (every resolve* function falls back to its legacy
+	// file / startup default), not a fatal error. The connection region is the
+	// exception: an unreadable one must not become "off" (readConnectionDoubt).
 	finishControl := bannerPhase("Control state")
-	if loaded, err := checkedConnectionState(); err != nil {
-		restrictConnectionPolicy()
-		tlog("[control] Cannot start safely. Check provider_state.json and queued settings: %v\n", err)
-		return
+	loaded, loadErr := loadControlState()
+	if loadErr != nil {
+		tlog("[control] failed to load provider_state.json, starting with no socket-set overrides: %s\n", loadErr)
+		finishControl("loaded (no overrides)", "⚠")
 	} else {
 		globalControlState = loaded
 		finishControl("loaded")
@@ -3612,9 +3624,9 @@ func provide(opts docopt.Opts) {
 	// socket for new commands. This must run in the normal startup path —
 	// not just the HotSwap candidate path (see merge in hotswap branch).
 	queueMergedAt := time.Now()
-	if !isHotSwapCandidate {
-		mergePendingOverridesAtStartup(globalControlState)
-	}
+	doubt := readConnectionDoubt(globalControlState, loadErr)
+	mergePendingOverridesAtStartup(globalControlState)
+	doubt.settle(globalControlState, !isHotSwapCandidate)
 	applyStartupSettings(globalControlState, isHotSwapCandidate)
 	initPersistentErrors()
 	// Restore the cumulative /metrics counters (traffic, transports,
@@ -4672,12 +4684,7 @@ func provide(opts docopt.Opts) {
 					// without a socket short. So wait until the parent's socket
 					// is gone; any set in that window then fails and falls back to
 					// pending_overrides.json, which the merge below consumes.
-					if candidateAckFailed || !waitForControlSocketRelease(HotSwapAckTimeout+15*time.Second) {
-						candidateAckFailed = true
-						candidateAckErr = errors.New("cannot confirm parent released control")
-						cancel()
-						return
-					}
+					waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)
 
 					// Reload persisted control state now, not the snapshot loaded at
 					// candidate spawn time: the parent still owned provider_state.json
@@ -4686,12 +4693,9 @@ func provide(opts docopt.Opts) {
 					// there after this candidate started but before it reaches this
 					// point would otherwise be silently dropped — the promoted
 					// candidate would bind its own socket on the stale snapshot.
-					if reloaded, err := checkedConnectionState(); err != nil {
-						restrictConnectionPolicy()
-						candidateAckFailed = true
-						candidateAckErr = fmt.Errorf("cannot reload connection policy: %w", err)
-						cancel()
-						return
+					reloaded, reloadErr := loadControlState()
+					if reloadErr != nil {
+						tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", reloadErr)
 					} else {
 						// Adopt the reloaded values in place rather than
 						// reassigning globalControlState itself: other proxy
@@ -4702,8 +4706,14 @@ func provide(opts docopt.Opts) {
 						// protects.
 						globalControlState.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
 					}
+					takeoverDoubt := readConnectionDoubt(globalControlState, reloadErr)
+					// this process's first merge may have consumed the bad value
+					takeoverDoubt.region = cmp.Or(takeoverDoubt.region, doubt.region)
+					takeoverDoubt.recovery = cmp.Or(takeoverDoubt.recovery, doubt.recovery)
 					mergePendingOverridesAtStartup(globalControlState)
-					applyPersistedRuntimeTuning(globalControlState)
+					takeoverDoubt.settle(globalControlState, true)
+					// the connection settings stay shared until the socket is ours
+					applyStartupSettings(globalControlState, true)
 
 					// The parent flushed its final audit entries before the
 					// takeover message; this ring was loaded at spawn time and
@@ -4731,11 +4741,17 @@ func provide(opts docopt.Opts) {
 					if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
 						tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
 						connect.RecordError(connect.ErrorControl, "control socket failed to start on takeover")
+						if connectionRecoveryValue(globalControlState) == "on" {
+							tlog("⚠️ [control] connection_recovery stays off until a restart, because it could not be turned off without the control socket.\n")
+						}
 						// Do not carry the parent's socket closer into the hotswap
 						// commit point: this process never bound that socket.
 						setQuiesceHook(nil)
 					} else {
 						cleanupControlSocket = cleanup
+						if !candidateAckFailed {
+							globalControlState.setHandoff(false)
+						}
 						// Takeover is complete and this process owns the
 						// socket: stamp it so the version reply proves the
 						// handoff to update verification.
