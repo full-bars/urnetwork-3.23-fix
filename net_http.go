@@ -2236,12 +2236,12 @@ func (self *clientDialer) HttpClient() *http.Client {
 		httpDialTlsContext := self.httpDialTlsContext
 		if httpDialTlsContext == nil {
 			httpDialTlsContext = self.dialTlsContext
-		} else {
-			// a refusing PQ-on client checks a new connection before net/http
-			// sends a byte on it, over this dialer's http/1.1 dial
-			// (platform_auth_transport.go)
-			httpDialTlsContext = self.settings.PlatformAuthPolicy.wrapHttpDialTls(httpDialTlsContext, self.dialTlsContext)
 		}
+		// a refusing PQ-on client checks a new connection before net/http
+		// sends a byte on it, over this dialer's http/1.1 dial
+		// (platform_auth_transport.go). A dialer with one dial for both paths,
+		// as a vless or configured extender dialer, is checked over that one.
+		httpDialTlsContext = self.settings.PlatformAuthPolicy.wrapHttpDialTls(httpDialTlsContext, self.dialTlsContext)
 		transport := &http.Transport{
 			DialTLSContext:        httpDialTlsContext,
 			IdleConnTimeout:       self.settings.ConnectSettings.IdleConnTimeout,

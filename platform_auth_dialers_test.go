@@ -9,8 +9,11 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect/protocol"
 )
@@ -113,5 +116,45 @@ func TestPlatformAuthEveryStrategyDialerExposesTheExporter(t *testing.T) {
 			t.Fatal("no dial presented the Chrome hello")
 		}
 		cancel()
+	}
+}
+
+// An extender or vless dialer has one tls dial for both paths. A refusing
+// client checks its api connections too, before the request leaves.
+func TestPlatformAuthRefusesBeforeTheCredentialOnASingleDial(t *testing.T) {
+	root := platformAuthTestKey(t, 0x01)
+	front := newPlatformAuthTestFront(t, root, platformAuthTestNow.Add(-1*time.Hour), platformAuthTestNow.Add(71*time.Hour))
+	// a relay: the proof is over another connection's exporter
+	front.otherExporter = make([]byte, protocol.PlatformAuthExporterSize)
+	policySettings := DefaultPlatformAuthSettings()
+	policySettings.RefuseFromRelease = "2026.12.9"
+	policy := newPlatformAuthTestPolicy(t, root, policySettings)
+	address, pool, lines := newPlatformAuthTestPreRequestServer(t, front)
+
+	settings := DefaultClientStrategySettings()
+	settings.PlatformAuthPolicy = policy
+	dialer := &clientDialer{
+		settings: settings,
+		dialTlsContext: func(ctx context.Context, network string, _ string) (net.Conn, error) {
+			return (&tls.Dialer{Config: &tls.Config{RootCAs: pool, ServerName: platformAuthTestApiHost}}).DialContext(ctx, network, address)
+		},
+	}
+	client := dialer.HttpClient()
+	defer client.CloseIdleConnections()
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+platformAuthTestApiHost+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer synthetic-test")
+	response, err := client.Do(request)
+	if response != nil {
+		response.Body.Close()
+	}
+	if !errors.Is(err, ErrPlatformAuthRefused) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	if got := lines(); len(got) != 1 || got[0] != "GET "+PlatformAuthPath+" " {
+		t.Fatalf("a refused connection carried %v", got)
 	}
 }
