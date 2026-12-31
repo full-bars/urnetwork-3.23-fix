@@ -54,6 +54,7 @@ func (self *extenderHandler) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		// everything that is not the extender protocol looks like an ordinary
 		// host to whoever asked (A5)
 		server.usage.recordService(extenderUsageProxy)
+		extenderContextClientBytes(req.Context()).setService(extenderByteProxy)
 		server.proxy.serve(w, req)
 		return
 	}
@@ -68,6 +69,9 @@ func (self *extenderHandler) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		return
 	}
 	server.usage.recordService(extenderUsageServiceIndex(header.Service))
+	byteService := server.byteService(header.Service)
+	extenderContextClientBytes(req.Context()).setService(byteService)
+	server.countStreamBytes(req, byteService, int(req.ContentLength), 0)
 	if !server.IsAllowedSecret(header) {
 		self.refuse(w, req, "header authorization", extenderFixedError("secret signature is not allowed"))
 		return
@@ -157,7 +161,7 @@ func (self *extenderHandler) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	if probe != nil {
 		response.HopCount = header.HopCount
 	}
-	clientConn, ok := self.writeResponseAndTakeOver(w, req, response)
+	clientConn, ok := self.writeResponseAndTakeOver(w, req, response, byteService)
 	if !ok {
 		return
 	}
@@ -273,6 +277,7 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 	w http.ResponseWriter,
 	req *http.Request,
 	response *protocol.ExtenderResponse,
+	byteService int,
 ) (net.Conn, bool) {
 	responseFrameBytes, err := connect.ExtenderResponseFrame(response)
 	if err != nil {
@@ -288,7 +293,8 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 			return nil, false
 		}
 		stream := streamer.HTTPStream()
-		_, err := stream.Write(responseFrameBytes)
+		n, err := stream.Write(responseFrameBytes)
+		self.server.countStreamBytes(req, byteService, 0, n)
 		if err == nil {
 			// the budget of the request ends here, as a hijack ends it on tcp
 			err = stream.SetDeadline(time.Time{})
@@ -299,11 +305,11 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 			self.server.reportError("response", err)
 			return nil, false
 		}
-		return newStreamConn(
+		return self.server.countStreamConn(req, byteService, newStreamConn(
 			stream,
 			streamAddr{network: "udp", address: ""},
 			streamAddr{network: "udp", address: req.RemoteAddr},
-		), true
+		)), true
 	}
 	if req.ProtoMajor == 1 {
 		// http/1.1 would otherwise chunk a flushed body, and the bytes after

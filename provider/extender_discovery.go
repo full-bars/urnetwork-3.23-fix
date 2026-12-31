@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/extender"
 	"github.com/urnetwork/connect/extenderrole"
 	"github.com/urnetwork/connect/gossip"
 )
@@ -124,6 +125,9 @@ type extenderDiscovery struct {
 	retryTimer        *time.Timer
 	lastRecordedState string
 	events            gossip.EventRing
+	// what the gossip mesh moved on the connections this host opened to peers.
+	// The connections peers opened are counted by the extender servers.
+	dialedBytes extender.ExtenderByteCounter
 }
 
 func newExtenderDiscovery(ctx context.Context, retry func()) *extenderDiscovery {
@@ -186,11 +190,14 @@ func (d *extenderDiscovery) reconcile(in extenderDiscoveryInputs) {
 		d.teardownLocked()
 	}
 	if d.role == nil {
+		connectSettings := connect.DefaultConnectSettings()
+		connectSettings.ConnWrapper = d.dialedBytes.WrapConn
 		role, err := newExtenderDiscoveryRole(d.ctx, &extenderrole.Settings{
 			NetworkHost:     in.networkHost,
 			Directory:       in.directory,
 			IdentityKeySeed: in.keySeed,
 			DisableGossip:   !wantGossip,
+			ConnectSettings: connectSettings,
 			Events:          &d.events,
 		})
 		if err != nil {

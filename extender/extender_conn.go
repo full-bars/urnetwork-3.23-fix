@@ -31,8 +31,10 @@ type connWithInitialBytes struct {
 	initialBytes []byte
 	serverName   string
 	carrier      string
-	closeOnce    sync.Once
-	closed       chan struct{}
+	// the byte count of the connection under this one, nil when it has none
+	clientBytes *extenderClientBytes
+	closeOnce   sync.Once
+	closed      chan struct{}
 }
 
 func newConnWithInitialBytes(

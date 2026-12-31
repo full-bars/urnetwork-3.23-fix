@@ -406,6 +406,7 @@ type extenderRole struct {
 	// the cumulative per-carrier relayed bytes of retired servers, so the byte
 	// totals survive when a server leaves the live set
 	baseCarrierByteCounts map[string]extender.ExtenderCarrierByteStats
+	baseServiceByteCounts extenderServiceByteCounts
 	tcpRetries            int64
 	// when tcp 443 first failed to bind and has not bound since (zero while it
 	// is bound), and the process that held it when that was known. The main
@@ -519,6 +520,7 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		baseCarrierServedCounts:  map[string]uint64{},
 		baseCarrierRefusalCounts: map[string]map[string]uint64{},
 		baseCarrierByteCounts:    map[string]extender.ExtenderCarrierByteStats{},
+		baseServiceByteCounts:    extenderServiceByteCounts{},
 		ready:                    make(chan struct{}),
 		done:                     make(chan struct{}),
 	}
@@ -1162,7 +1164,12 @@ func (r *extenderRole) foldCountsLocked(
 	carrierServedCounts map[string]uint64,
 	carrierRefusalCounts map[string]map[string]uint64,
 	carrierByteCounts map[string]extender.ExtenderCarrierByteStats,
+	serviceByteCounts extenderServiceByteCounts,
 ) {
+	if r.baseServiceByteCounts == nil {
+		r.baseServiceByteCounts = extenderServiceByteCounts{}
+	}
+	r.baseServiceByteCounts.add(serviceByteCounts)
 	r.baseStats.IngressByteCount += stats.IngressByteCount
 	r.baseStats.IngressReadCount += stats.IngressReadCount
 	r.baseStats.EgressByteCount += stats.EgressByteCount
@@ -1227,6 +1234,7 @@ func (r *extenderRole) retireServer(server *extender.ExtenderServer) {
 	carrierServedCounts := server.CarrierServedCounts()
 	carrierRefusalCounts := server.CarrierRefusalCounts()
 	carrierByteCounts := server.CarrierByteStats(time.Now())
+	serviceByteCounts := server.ServiceByteCounts()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	index := slices.Index(r.servers, server)
@@ -1235,7 +1243,7 @@ func (r *extenderRole) retireServer(server *extender.ExtenderServer) {
 		return
 	}
 	r.servers = slices.Delete(r.servers, index, index+1)
-	r.foldCountsLocked(stats, serviceCounts, servedCounts, refusalCounts, carrierServedCounts, carrierRefusalCounts, carrierByteCounts)
+	r.foldCountsLocked(stats, serviceCounts, servedCounts, refusalCounts, carrierServedCounts, carrierRefusalCounts, carrierByteCounts, serviceByteCounts)
 	r.refreshLocked()
 }
 
@@ -1386,6 +1394,7 @@ func (r *extenderRole) shutdown() {
 			server.CarrierServedCounts(),
 			server.CarrierRefusalCounts(),
 			server.CarrierByteStats(time.Now()),
+			server.ServiceByteCounts(),
 		)
 	}
 	r.closing = slices.DeleteFunc(r.closing, func(c *extender.ExtenderServer) bool { return slices.Contains(servers, c) })
@@ -1435,6 +1444,8 @@ type extenderRoleSnapshot struct {
 	// per-carrier relayed bytes, rates and minute history, summed over every
 	// server the role owns plus the cumulative bytes of retired ones
 	CarrierBytes map[string]extender.ExtenderCarrierByteStats
+	// every byte the extender moved, by service and carrier, summed the same way
+	ServiceBytes extenderServiceByteCounts
 	// the router port mapping (extender_portmap.go)
 	PortMapping *extenderPortMappingReading
 }
@@ -1454,6 +1465,9 @@ func (r *extenderRole) snapshot() extenderRoleSnapshot {
 	for carrier, byteStats := range r.baseCarrierByteCounts {
 		baseCarrierByteCounts[carrier] = byteStats
 	}
+	serviceBytes := extenderServiceByteCounts{}
+	serviceBytes.add(r.baseServiceByteCounts)
+	discovery := r.discovery
 	snapshot := extenderRoleSnapshot{
 		Enabled:        true,
 		Private:        len(r.allowedSecrets) > 0,
@@ -1503,6 +1517,16 @@ func (r *extenderRole) snapshot() extenderRoleSnapshot {
 		snapshot.CarrierRefusalCounts = map[string]map[string]uint64{}
 	}
 	snapshot.CarrierBytes = mergeCarrierByteStats(baseCarrierByteCounts, servers, time.Now())
+	for _, server := range servers {
+		serviceBytes.add(server.ServiceByteCounts())
+	}
+	if discovery != nil {
+		// the gossip peers this host dialed, which no server sees
+		serviceBytes.add(extenderServiceByteCounts{
+			{Service: extender.ExtenderByteServiceGossip, Carrier: extender.ExtenderByteOutbound}: discovery.dialedBytes.Count(),
+		})
+	}
+	snapshot.ServiceBytes = serviceBytes
 	for _, server := range servers {
 		for service, count := range server.ServiceCounts() {
 			snapshot.ServiceCounts[service] += count
@@ -1840,6 +1864,7 @@ func renderExtenderRoleMetrics(snapshot extenderRoleSnapshot) string {
 				connect.PrometheusLabelValue(carrier), byteStats.EgressBytes-byteStats.EgressBytesV4-byteStats.EgressBytesV6)
 		}
 	}
+	writeExtenderServiceByteMetrics(&b, snapshot.ServiceBytes)
 	fmt.Fprintf(&b, "# HELP urnet_extender_carrier_connections Relayed connections open now over each extender carrier and family.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_carrier_connections gauge\n")
 	for _, carrier := range extender.ExtenderCarrierPorts() {

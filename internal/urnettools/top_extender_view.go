@@ -125,11 +125,12 @@ func (m *topModel) drawExtenderTip(b *tui.Buffer) {
 	}
 }
 
-// extenderStatusRows is every Extender row except the per port byte rows,
-// which the Bytes page already draws as bars.
+// extenderStatusRows is every Extender row except the byte rows,
+// which the Bytes page already draws.
 func extenderStatusRows(m *topModel) []topExtenderRow {
 	r := m.extender
 	r.CarrierBytes = nil
+	r.ServiceBytes = nil
 	return extenderBoxRowsFor(r, m.now(), m.theme.ASCII)
 }
 

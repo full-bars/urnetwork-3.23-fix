@@ -474,7 +474,33 @@ An extender host exports one series per carrier (`tcp-443`, `udp-443`, `udp-4053
 | `urnet_extender_carrier_refused_total` | counter | `carrier`, `stage` | Refusals by carrier and the stage that refused them |
 | `urnet_extender_carrier_bytes_total` | counter | `carrier`, `direction`, `family` | Bytes this extender relayed by carrier, direction and family (`v4`, `v6`). `direction="ingress"` is from clients and `egress` is to clients. These are relayed bytes, not earnings: the network credits contracts |
 | `urnet_extender_carrier_connections` | gauge | `carrier`, `family` | Connections this extender is relaying now by carrier and family (`v4`, `v6`) |
+| `urnet_extender_service_bytes_total` | counter | `service`, `carrier`, `direction` | Every byte the extender moved, by the service that used it. See the lists below |
+| `urnet_extender_all_bytes_total` | counter | `direction` | Everything the extender moved: the sum of `urnet_extender_service_bytes_total` |
 | `urnet_extender_dns53_state` | gauge | `state` | 1 for the current state of dns port 53 (`bound`, `disabled`, `address_in_use`, `permission_denied`, `unknown`, `not_requested`, `pending`) |
+
+`urnet_extender_service_bytes_total` counts live, while the bytes move. `direction="ingress"` is received by this host and `egress` is sent by it, on every connection.
+
+`service` is one of:
+
+- `forward`: client traffic relayed to the platform.
+- `gossip` and `feed`: the extender directory.
+- `probe`: checks that the extender can be reached.
+- `proxy`: the web site served to visitors who are not clients. `splice` is a borrowed site passed through unread. `nlayer` is reserved and stays 0.
+- `dns`: name lookups the extender makes itself.
+- `other`: handshakes, refused connections, and the QUIC and DNS overhead on the udp carriers.
+
+`carrier` is one of the five carriers, or `outbound` for the connections the extender opens itself, for example to the platform or to a gossip peer. Relayed traffic appears once on the client side and once under `outbound`, so `forward` is about twice `urnet_extender_carrier_bytes_total`. That counter keeps its meaning: client side relayed bytes only.
+
+What the counts leave out:
+
+- TCP, UDP and IP headers. A network interface counter is therefore higher.
+- The ICE, DTLS and SCTP bytes under the webrtc carrier. Only its data channel is counted.
+- TCP connections refused before a byte is read.
+- The provider's own traffic outside the extender, such as proxied client traffic and platform API calls.
+
+On the udp carriers a service gets its stream payload and `other` gets the rest of the datagrams. On `tcp-443` the TLS overhead is part of the service.
+
+These counts are not earnings. The network credits contracts, and the provider cannot see which relayed bytes belong to one.
 
 ## Extender gossip metrics
 

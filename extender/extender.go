@@ -547,6 +547,9 @@ type ExtenderServer struct {
 	// on the periodic sample rather than per byte.
 	carrierRate extenderCarrierRate
 
+	// every byte the extender moves, by service (extender_byte_count.go)
+	byteCounts extenderByteCounts
+
 	// what the role is actually used for, by service and by refusal reason
 	usage extenderUsage
 
@@ -794,6 +797,7 @@ func NewExtenderServer(
 				if requestConn.carrier != "" {
 					carrier = requestConn.carrier
 				}
+				ctx = withExtenderClientBytes(ctx, requestConn.clientBytes)
 			}
 			return newExtenderRequestContextWithCarrier(ctx, serverName, carrier)
 		},
@@ -1460,6 +1464,10 @@ func (self *ExtenderServer) serveQuicCarrier(
 	packetConn net.PacketConn,
 ) error {
 	carrier := extenderCarrierPortLabel(connectMode, port)
+	carrierIndex, counted := extenderCarrierPortIndex(carrier)
+	if counted {
+		packetConn = self.countSocket(carrierIndex, packetConn)
+	}
 	carrierPacketConn := packetConn
 	// what ended the carrier below its quic transport, which sees only a close
 	endError := func() error { return nil }
@@ -1479,6 +1487,9 @@ func (self *ExtenderServer) serveQuicCarrier(
 		// this same socket, so a prober of udp 53 gets a working resolver (A6)
 		forwarder := newExtenderDnsForwarder(self, packetConn)
 		defer forwarder.close()
+		if counted {
+			forwarder.byteCounter = &self.byteCounts.carriers[carrierIndex][extenderByteDns]
+		}
 		ptSettings.DnsOtherHandler = forwarder.handleQuery
 		translation, err := connect.NewPacketTranslation(
 			self.ctx,
@@ -2485,6 +2496,7 @@ func (self *ExtenderServer) HandleExtenderConnection(ctx context.Context, conn n
 	defer handleCancel()
 
 	defer conn.Close()
+	handleCtx, conn = self.countClientConn(handleCtx, conn)
 
 	if self.certificatesErr != nil {
 		self.reportError("certificates", self.certificatesErr)
@@ -2579,6 +2591,7 @@ func (self *ExtenderServer) HandleWebRtcExtenderStream(ctx context.Context, conn
 	handleCtx, handleCancel := context.WithCancel(withExtenderCarrier(ctx, connect.ExtenderCarrierWebRtc))
 	defer handleCancel()
 	defer conn.Close()
+	handleCtx, conn = self.countClientConn(handleCtx, conn)
 	// the carrier has no name and negotiates no protocol: http/1.1, the one
 	// the extender's own client speaks (A3)
 	conn.SetDeadline(time.Now().Add(self.settings.HeaderTimeout))
@@ -2620,6 +2633,7 @@ func (self *ExtenderServer) serveTerminatedConnection(
 		return
 	}
 	requestConn := newConnWithInitialBytesAndCarrier(clientConn, initialBytes, serverName, extenderContextCarrier(ctx))
+	requestConn.clientBytes = extenderContextClientBytes(ctx)
 	self.serveHttpConnection(ctx, requestConn, negotiatedProtocol)
 }
 
@@ -2681,6 +2695,8 @@ func (self *ExtenderServer) handleV1Connection(
 		self.refuseV1(ctx, "header decode", extenderFixedError("the extender header does not parse"))
 		return
 	}
+	// a v1 header is always a forward
+	extenderContextClientBytes(ctx).setService(self.byteService(connect.ExtenderServiceForward))
 
 	if !self.IsAllowedSecret(header) {
 		self.refuseV1(ctx, "header authorization", extenderFixedError("secret signature is not allowed"))
@@ -2778,7 +2794,7 @@ func (self *ExtenderServer) dialForward(
 		self.reportError(ExtenderErrorStageForwardDial, err)
 		return nil, err
 	}
-	return forwardConn, nil
+	return self.countOutboundConn(extenderByteForward, forwardConn), nil
 }
 
 // The egress of this extender: the configured seam, or the forward dialer.

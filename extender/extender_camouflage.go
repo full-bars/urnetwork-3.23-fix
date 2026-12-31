@@ -388,6 +388,7 @@ func (self *extenderCamouflage) splice(ctx context.Context, clientConn net.Conn,
 		// connection ends; a spliced byte is never added to the O1 relay counts
 		self.server.camouflageSplicedCount.Add(1)
 		self.recordTargetSpliceBegin(target)
+		extenderContextClientBytes(ctx).setService(extenderByteSplice)
 		relayedByteCount := self.relaySplice(ctx, clientConn, siteConn, initialBytes)
 		self.recordTargetSpliceBytes(target, relayedByteCount)
 		self.endSplice(target)
@@ -523,6 +524,11 @@ func (self *extenderCamouflage) verifiedTargetCount() int {
 // client's family and dials the result over the forward egress, falling back to
 // an egress dial by name.
 func (self *extenderCamouflage) spliceDial(ctx context.Context, network string, target string) (net.Conn, error) {
+	conn, err := self.spliceDialConn(ctx, network, target)
+	return self.server.countOutboundConn(extenderByteSplice, conn), err
+}
+
+func (self *extenderCamouflage) spliceDialConn(ctx context.Context, network string, target string) (net.Conn, error) {
 	if self.isClosed() {
 		return nil, net.ErrClosed
 	}
@@ -591,7 +597,7 @@ func (self *extenderCamouflage) spliceDohCache() *connect.DohCache {
 		}
 		copied := *dohSettings
 		copied.DohServerStagger = min(copied.DohServerStagger, spliceDohServerStagger)
-		dohSettings = &copied
+		dohSettings = self.server.countOutboundDoh(extenderByteSplice, &copied)
 		self.dohCache = connect.NewDohCache(dohSettings)
 	})
 	if self.isClosed() {
