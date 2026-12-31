@@ -265,11 +265,17 @@ func setIngressPolicy(countryCode string) {
 	ingressCountryGeneration.Add(1)
 }
 
-// Standalone daemons have no control socket. Re-read their policy at use.
+// A process whose setting is owned by another one (a standalone daemon, an
+// operator child, either side of a takeover) re-reads the policy at use.
 var ingressSource atomic.Pointer[func() string]
 var ingressRead sync.Mutex
 
+// The lock makes a removed source final: a read that is already running cannot
+// store its old value after SetIngressSource returns. read must not call back
+// into the ingress settings.
 func SetIngressSource(read func() string) {
+	ingressRead.Lock()
+	defer ingressRead.Unlock()
 	if read == nil {
 		ingressSource.Store(nil)
 	} else {
@@ -279,10 +285,14 @@ func SetIngressSource(read func() string) {
 
 // IngressCountryCode is the country of the process, "" when none is picked.
 func IngressCountryCode() string {
-	if read := ingressSource.Load(); read != nil {
-		ingressRead.Lock()
-		defer ingressRead.Unlock()
-		setIngressPolicy((*read)())
+	if ingressSource.Load() != nil {
+		func() {
+			ingressRead.Lock()
+			defer ingressRead.Unlock()
+			if read := ingressSource.Load(); read != nil {
+				setIngressPolicy((*read)())
+			}
+		}()
 	}
 	if countryCode := processIngressCountry.Load(); countryCode != nil {
 		return *countryCode

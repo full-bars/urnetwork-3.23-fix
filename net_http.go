@@ -206,6 +206,9 @@ type ClientStrategySettings struct {
 	// resolver until a connection region is picked (SetIngressCountryCode).
 	// With a region they resolve over DoH, with the region's servers first.
 	InternalDohOnlyWithIngressCountry bool
+	// regionOnlyDial marks a DialContextSettings that exists only for the
+	// region rule, so a plain websocket keeps its own default dial.
+	regionOnlyDial bool
 	// ExtenderFallback lets api requests go through an extender once the direct
 	// dialers fail, while the operator permits it
 	// (net_http_directory_extenders.go). Set it through SetExtenderFallback.
@@ -1691,7 +1694,7 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 }
 func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http.Request, requestTimeout time.Duration) (*httpResult, error) {
 	logical := self.relayRequest()
-	if helloRequest != nil && request.Context().Value(singlePostAttemptKey{}) == true && self.settings.ExtenderFallback != nil {
+	if helloRequest != nil && request.Context().Value(singlePostAttemptKey{}) == true && self.usesExtenderDirectory() {
 		helloRequest = helloRequest.Clone(helloRequest.Context())
 		helloRequest.Header.Del("Authorization")
 	}
@@ -2273,7 +2276,7 @@ func (self *clientDialer) WsDialer(settings *ClientStrategySettings) *websocket.
 		}
 		if self.extenderConfig != nil || self.vlessConfig != nil {
 			self.websocketDialer.NetDialContext = refusePlainDial
-		} else if settings.ProxySettings != nil || settings.DialContextSettings != nil {
+		} else if settings.ProxySettings != nil || settings.DialContextSettings != nil && !settings.regionOnlyDial {
 			self.websocketDialer.NetDialContext = settings.ConnectSettings.DialContext
 		} else {
 			// the websocket library's own default dial, with the platform name rule

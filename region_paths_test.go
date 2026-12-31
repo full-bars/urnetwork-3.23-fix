@@ -10,6 +10,56 @@ import (
 	"testing"
 )
 
+// Go's resolver makes its state on the first lookup of the process. Made inside
+// a synctest bubble it belongs to that bubble, and a later lookup of another
+// test ends the test binary, so it is made here.
+func init() {
+	resolver := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, errTestRefused }}
+	resolver.LookupNetIP(context.Background(), "ip4", "resolver-state.invalid")
+}
+
+// Only a region gives a plain websocket another dial than the library default.
+func TestRegionKeepsThePlainWebsocketDial(t *testing.T) {
+	setTestIngressCountry(t, "")
+	called := false
+	owned := &DialContextSettings{DialContext: func(context.Context, string, string) (net.Conn, error) { called = true; return nil, errTestRefused }}
+	for _, injected := range []*DialContextSettings{nil, owned} {
+		settings := DefaultClientStrategySettings()
+		settings.SetPlatformNames("https://api.other.example")
+		settings.DialContextSettings = injected
+		wrapped, _ := clientStrategySettingsWithInternalDoh(settings)
+		if wrapped.DialContextSettings == nil || wrapped.regionOnlyDial != (injected == nil) {
+			t.Fatalf("injected=%t regionOnlyDial=%t", injected != nil, wrapped.regionOnlyDial)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		called = false
+		(&clientDialer{settings: wrapped}).WsDialer(wrapped).NetDialContext(ctx, "tcp", "192.0.2.1:80")
+		if called != (injected != nil) {
+			t.Fatalf("injected=%t called=%t", injected != nil, called)
+		}
+	}
+}
+
+// A source that is removed while a read of it runs cannot store its old value.
+func TestIngressSourceRemovalIsFinal(t *testing.T) {
+	setTestIngressCountry(t, "")
+	reading, release, removed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	SetIngressSource(func() string { close(reading); <-release; return "" })
+	go IngressCountryCode()
+	<-reading
+	go func() {
+		defer close(removed)
+		SetIngressSource(nil)
+		SetIngressCountryCode("ir")
+	}()
+	close(release)
+	<-removed
+	if code := IngressCountryCode(); code != "ir" {
+		t.Fatalf("region %q", code)
+	}
+}
+
 func TestRegionDuringOuterFallback(t *testing.T) {
 	for _, path := range []string{"txt", "addresses", "proxy"} {
 		t.Run(path, func(t *testing.T) {

@@ -85,6 +85,9 @@ func platformNameEncryptedOnly(host string) bool {
 	return isPlatformName(host) && IngressCountryCode() != ""
 }
 
+// IsPlatformName reports whether host is under a registered platform domain.
+func IsPlatformName(host string) bool { return isPlatformName(host) }
+
 func isPlatformName(host string) bool {
 	host = normalizeInternalDohName(host)
 	if host == "" {

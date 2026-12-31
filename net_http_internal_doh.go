@@ -66,6 +66,7 @@ func clientStrategySettingsWithInternalDoh(settings *ClientStrategySettings) (*C
 	}
 	dialContextSettings.DialContext = resolver.wrapDialContext(baseConnectSettings.DialContext)
 	copied.ConnectSettings.DialContextSettings = &dialContextSettings
+	copied.regionOnlyDial = settings.InternalDohOnlyWithIngressCountry && baseConnectSettings.DialContextSettings == nil
 	return &copied, resolver
 }
 
