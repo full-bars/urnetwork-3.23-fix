@@ -252,7 +252,7 @@ The role restarts. A provider on a proxy runs no extender and no camouflage role
 
 ## Seed mirrors
 
-A seed is a small signed list of extenders. A provider whose directory holds no usable extender, and that cannot reach the platform, can fetch one from a mirror. There is no mirror by default:
+A seed is a small signed list of extenders. A provider whose directory holds no usable extender, and that cannot reach the platform, can fetch one from a mirror. Setting a mirror separately permits these requests even when API recovery is off. The mirror sees your public address and the request. With recovery on, the provider can also check the mirror after three consecutive failed requests through known relays. There is no mirror by default.
 
 ```sh
 urnet-tools set extender-seed-mirrors 'https://mirror.example/v1/seed.bin@192.0.2.10'

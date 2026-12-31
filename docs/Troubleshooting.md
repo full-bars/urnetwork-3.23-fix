@@ -288,16 +288,14 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 
 ## Network and IPv6
 
-### The status says this node cannot get online
+### The direct connection is offline
 
-`urnet-tools status`, `top` and the log say what failed and which settings to try. The log says it once for each outage. Each step names what it reveals and to whom.
+Check your internet connection and system clock first. Look at the proxy count separately. Working proxy slots can still carry traffic.
 
-- **Connection region:** `urnet-tools set connection-region <cn|ir|kz|ru>` if the machine is in one of these countries. The platform's names then use encrypted DNS only.
-- **Your own encrypted DNS server:** `urnet-tools set dns-servers https://<ip>/dns-query`. That server learns the platform's names and your address.
-- **Recovery through a relay:** `urnet-tools set connection-recovery on`. The relay learns your public address and that you contact the platform. It carries sign-in and API requests only. Traffic still needs the direct connection.
-- **A relay list address:** `urnet-tools set extender-seed-mirrors <url>`. It helps when the provider knows no relay. The server at that address learns that you asked.
-
-None of these hides the provider from your network.
+- **No usable platform address over encrypted DNS.** Try `urnet-tools set dns-servers https://<ip>/dns-query` with a service you trust. It sees your public address and the names you ask for. Built-in services may also be asked. Turning the region off can expose those names to your network.
+- **Sign-in failed.** If you trust a relay, `urnet-tools set connection-recovery on` lets it carry sign-in and API requests. It sees your public address and the platform. HTTPS protects your login. Your network can see both direct and relay attempts. They can overlap.
+- **No relay is known.** Use a trusted list with `urnet-tools set extender-seed-mirrors <url>`. This separately permits list requests even with recovery off. The list service sees your address and request.
+- **Sign-in worked but traffic is down.** Check firewall rules or try another network you trust. That network sees the platform address and may see its name. A sign-in relay cannot fix this.
 
 ### The log says secure DNS keeps failing
 
