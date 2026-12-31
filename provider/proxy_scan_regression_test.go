@@ -61,13 +61,18 @@ func TestScanProbePanicReleasesReservations(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.10:1080"}
 	t.Run("udp", func(t *testing.T) {
 		store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult { panic("udp") })
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			store.Check(context.Background(), settings, time.Now())
-		}()
-		if recovered == nil {
-			t.Fatal("expected UDP probe panic")
+		logs := capturePanicLog(t)
+		incomplete := false
+		ctx := context.WithValue(context.Background(), proxyScanIncompleteKey{}, &incomplete)
+		result := store.Check(ctx, settings, time.Now())
+		if result.Status != proxyUDPUnknown || !errors.Is(result.Err, errProbePanicked) {
+			t.Fatalf("result = %+v, want unknown with errProbePanicked", result)
+		}
+		if !incomplete {
+			t.Fatal("a panicking probe left the scan candidate complete")
+		}
+		if joined := strings.Join(*logs, ""); !strings.Contains(joined, "udp") || !strings.Contains(joined, "goroutine ") {
+			t.Fatalf("panic not logged with its stack: %q", joined)
 		}
 		store.mu.Lock()
 		entry := store.entries[settings.Key()]
@@ -82,13 +87,12 @@ func TestScanProbePanicReleasesReservations(t *testing.T) {
 		store.ipv6Probe = func(context.Context, *connect.ProxySettings, proxyIPv6Result, time.Time, proxyIPv6Dials) (proxyIPv6Result, bool) {
 			panic("ipv6")
 		}
-		var recovered any
-		func() {
-			defer func() { recovered = recover() }()
-			store.refreshIPv6(withForceCheck(context.Background()), settings, settings.Key(), time.Now())
-		}()
-		if recovered == nil {
-			t.Fatal("expected IPv6 probe panic")
+		logs := capturePanicLog(t)
+		if store.refreshIPv6(withForceCheck(context.Background()), settings, settings.Key(), time.Now()) {
+			t.Fatal("a panicking stage was reported finished")
+		}
+		if joined := strings.Join(*logs, ""); !strings.Contains(joined, "ipv6") || !strings.Contains(joined, "goroutine ") {
+			t.Fatalf("panic not logged with its stack: %q", joined)
 		}
 		store.mu.Lock()
 		entry := store.entries[settings.Key()]
@@ -97,6 +101,16 @@ func TestScanProbePanicReleasesReservations(t *testing.T) {
 			t.Fatal("IPv6 panic retained slot or running reservation")
 		}
 	})
+}
+
+// capturePanicLog collects the important log lines of one test.
+func capturePanicLog(t *testing.T) *[]string {
+	t.Helper()
+	var lines []string
+	original := importantLogHook
+	importantLogHook = func(line string) { lines = append(lines, line) }
+	t.Cleanup(func() { importantLogHook = original })
+	return &lines
 }
 
 func TestScanIncompleteIPv6StageIsPartial(t *testing.T) {

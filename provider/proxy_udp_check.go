@@ -441,6 +441,9 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	return proxyUDPResult{Status: proxyUDPOK, TCPExit: tcpExit, UDPExit: udpExit, TCPExitObserved: observed}
 }
 
+// errProbePanicked is the error of a verdict whose probe crashed.
+var errProbePanicked = errors.New("probe panicked")
+
 type proxyUDPCheckEntry struct {
 	result proxyUDPResult
 	ipv6   proxyIPv6Result
@@ -956,13 +959,21 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		self.mu.Unlock()
 
 		var result proxyUDPResult
-		var probePanic any
+		probePanicked := false
 		select {
 		case slots <- struct{}{}:
 			probeCtx := context.WithValue(ctx, cachedProxyTCPExitKey{}, reusableTcpExit)
 			probeCtx = context.WithValue(probeCtx, cachedProxyTCPExitReuseKey{}, tcpExitReuse{start: reuseStart, budget: reuseBudget})
 			func() {
-				defer func() { <-slots; probePanic = recover() }()
+				// a panic here is one proxy's probe; it must not end the
+				// process, and these callers have no recover of their own
+				defer func() {
+					<-slots
+					if cause := recover(); cause != nil {
+						probePanicked = true
+						reportRecoveredPanic("udp probe of "+redactedProxyAddress(settings.Address), cause)
+					}
+				}()
 				result = self.probe(probeCtx, settings)
 			}()
 		case <-ctx.Done():
@@ -970,7 +981,21 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		}
 
 		self.mu.Lock()
-		if ctx.Err() != nil || probePanic != nil {
+		if probePanicked {
+			markScanIncomplete(ctx)
+			// Keep what was known, or unknown, for one lifetime, so the same
+			// crash is not run again at once. Nothing is persisted.
+			held := &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPUnknown, Err: errProbePanicked}, at: now, tcpExit: tcpExit, tcpExitAt: tcpExitAt, scanUDPAt: running.scanUDPAt, scanIPv6At: running.scanIPv6At, ipv6: running.ipv6, ipv6Restored: running.ipv6Restored, ipv6Running: running.ipv6Running, ipv6Token: running.ipv6Token, ipv6Done: running.ipv6Done, ipv6RetryAt: running.ipv6RetryAt}
+			if previous != nil {
+				held.result, held.realStatus, held.completedAt = *previous, previousRealStatus, previousCompletedAt
+			}
+			self.entries[key] = held
+			self.noteAttemptLocked(key, now)
+			close(running.done)
+			self.mu.Unlock()
+			return held.result
+		}
+		if ctx.Err() != nil {
 			// an interrupted check says nothing: forget it and remember that the
 			// identity had its turn, so the sweep does not hand it the same slot
 			// on every tick. An identity that had a previous result needs that
@@ -992,9 +1017,6 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			}
 			close(running.done)
 			self.mu.Unlock()
-			if probePanic != nil {
-				panic(probePanic)
-			}
 			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 		running.result = result
@@ -1102,7 +1124,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	// for the lock must not turn a stage that finished on its own into one the
 	// deadline cut short.
 	var endedErr error
-	var probePanic any
+	probePanicked := false
 	select {
 	case slots <- struct{}{}:
 		if ctx.Err() != nil || !proxyIPv6ProbeEnabled(globalControlState) {
@@ -1159,7 +1181,10 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		stageCtx = withProxyIPv6StageDispatch(stageCtx, dispatchAt, stageRef)
 		func() {
 			defer func() {
-				probePanic = recover()
+				if cause := recover(); cause != nil {
+					probePanicked = true
+					reportRecoveredPanic("ipv6 probe of "+redactedProxyAddress(settings.Address), cause)
+				}
 				endedErr = ctx.Err()
 				cancel()
 				<-slots
@@ -1180,15 +1205,14 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	if current == nil || current.ipv6Token != token {
 		// the entry was replaced since this refresh took its reservation: the
 		// flag and the result now belong to the refresh that holds the new one
-		if probePanic != nil {
-			panic(probePanic)
-		}
 		return false
 	}
 	current.ipv6Running = false
 	current.ipv6Done = nil
-	if probePanic != nil {
-		panic(probePanic)
+	if probePanicked {
+		// nothing was measured: keep the previous result and back off
+		current.ipv6RetryAt = completedAt.Add(proxyIPv6StopBackoff)
+		return false
 	}
 	if !measuredOK && !skipped && endedErr == nil {
 		// the stage stopped on its own: keep the previous result and wait before
