@@ -39,6 +39,9 @@ func removeInstallLeftovers(p Provider) {
 	ours := func(target string) bool {
 		return filepath.Dir(filepath.Clean(target)) == binDir
 	}
+	if err := removeRootTool(binDir); err != nil {
+		fmt.Fprintf(os.Stderr, "uninstall: warning: could not remove root's copy of urnet-tools: %v (remove it with sudo)\n", err)
+	}
 	for _, l := range toolLinks {
 		dst := filepath.Join(uninstallSystemBinDir, l.name)
 		if target, err := os.Readlink(dst); err == nil && ours(target) {
