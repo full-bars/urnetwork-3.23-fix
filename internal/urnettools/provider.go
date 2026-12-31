@@ -386,7 +386,9 @@ func providerVersionFromExec(binary string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binary, "--version").Output()
+	cmd := exec.CommandContext(ctx, binary, "--version")
+	// Root never runs a program another account can change with root's rights.
+	out, err := runAsFileOwner(cmd, binary)
 	if err != nil {
 		return ""
 	}

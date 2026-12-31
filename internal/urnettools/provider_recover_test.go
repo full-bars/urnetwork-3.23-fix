@@ -147,7 +147,7 @@ func TestRecoverDeletedBinary_RecreatesRunningImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := recoverDeletedBinary(helperPath, pid, ""); err != nil {
+	if err := recoverDeletedBinary(helperPath, pid, currentUserName()); err != nil {
 		t.Fatalf("recoverDeletedBinary: %v", err)
 	}
 

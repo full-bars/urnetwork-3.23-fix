@@ -76,8 +76,13 @@ func providerSubcommand(p Provider, args ...string) error {
 	// Also run as that user when we are root, so auth/network files are written
 	// owned by the provider user and remain readable by it. A failed drop is
 	// an error, never a silent root fallback (see dropPrivilegesTo).
-	if err := dropPrivilegesTo(p.User, cmd); err != nil {
-		return fmt.Errorf("provider %s: %v", providerLabel(p), err)
+	drop := dropPrivilegesTo(p.User, cmd)
+	if p.User == "" {
+		// a uid without an account name still is not root
+		drop = dropToProcessOwner(cmd, p.PID)
+	}
+	if drop != nil {
+		return fmt.Errorf("provider %s: %v", providerLabel(p), drop)
 	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("provider %s: %v", providerLabel(p), err)

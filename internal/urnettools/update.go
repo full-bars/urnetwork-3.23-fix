@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -822,9 +823,17 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// release already installed, which the caller's "already on <tag>" check
 	// reports on the next run. Failing instead would make a timer report a
 	// failure for a node that is perfectly up to date.
-	release, lerr := acquireExclusiveLock(p.Binary + ".update.lock")
+	account, err := accountForBinary(p)
+	if err != nil {
+		return fmt.Errorf("update %s: %w", providerLabel(p), err)
+	}
+	var release func()
+	lerr := account.run(func() (err error) {
+		release, err = acquireUpdateLock(p.Binary + ".update.lock")
+		return err
+	})
 	if lerr != nil {
-		return fmt.Errorf("update %s: %w", providerLabel(p), lerr)
+		return fmt.Errorf("update %s: %w", providerLabel(p), accountRightsHint(lerr, p.Binary, account))
 	}
 	defer release()
 
@@ -904,29 +913,24 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// whole update on a phantom backup path.
 	// Prune old backups before creating a new one so disk pressure cannot
 	// cause the update to fail.
-	pruneBackups(p.Binary, 2)
-	var backup string
-	if _, err := os.Stat(p.Binary); os.IsNotExist(err) {
-		fmt.Printf("note: current binary %s no longer exists on disk (deleted by a prior update); skipping backup\n", p.Binary)
-	} else {
-		backup = backupName(p.Binary, time.Now())
-		if _, err := os.Stat(backup); err == nil {
-			// Same-instant collision: fail loudly rather than silently reusing
-			// the older backup and losing the immediate previous binary.
-			return fmt.Errorf("backup %s already exists — refusing to overwrite; retry", backup)
-		} else if !os.IsNotExist(err) {
-			// Non-NotExist error (permissions, etc.) — treat as a real
-			// failure, not "already backed up".
-			return fmt.Errorf("backup stat: %w", err)
-		}
-		if err := copyFile(p.Binary, backup); err != nil {
-			return fmt.Errorf("backup: %w", err)
-		}
-		fmt.Printf("backed up %s -> %s\n", p.Binary, backup)
+	//
+	// These steps and the swap use the rights of the account that owns the
+	// directory (see root_files_unix.go).
+	prune := func() error {
+		pruneBackups(p.Binary, 2)
+		return nil
 	}
+	var backup string
 	// Prune old backups after the new one is written, regardless of
 	// update outcome.
-	defer pruneBackups(p.Binary, 2)
+	defer account.run(prune)
+	if err := account.run(func() (err error) {
+		prune()
+		backup, err = backupProviderBinary(p.Binary)
+		return err
+	}); err != nil {
+		return accountRightsHint(err, p.Binary, account)
+	}
 
 	// Swap with ownership preserved for the provider user.
 	if err := installProviderBinary(staged, p.Binary, p.User); err != nil {
@@ -1037,6 +1041,41 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// new version. We must check the RUNNING process's image, not the
 	// on-disk binary.
 	return verifyRestartLoopWithProof(p, cfg, hotSwapTriggered, backup, takeoverBefore)
+}
+
+// acquireUpdateLock takes the update lock beside a binary. Older releases left
+// that file with root as its owner after a root update, and then the account's
+// own updates could not open it. Whoever may remove it starts a new one.
+func acquireUpdateLock(path string) (func(), error) {
+	release, err := acquireExclusiveLock(path)
+	if runtime.GOOS != "windows" && errors.Is(err, os.ErrPermission) && os.Remove(path) == nil {
+		return acquireExclusiveLock(path)
+	}
+	return release, err
+}
+
+// backupProviderBinary copies the binary next to itself under a timestamped
+// name and returns that name, or "" when there is no binary to back up.
+func backupProviderBinary(binary string) (string, error) {
+	if _, err := os.Stat(binary); os.IsNotExist(err) {
+		fmt.Printf("note: current binary %s no longer exists on disk (deleted by a prior update); skipping backup\n", binary)
+		return "", nil
+	}
+	backup := backupName(binary, time.Now())
+	if _, err := os.Stat(backup); err == nil {
+		// Same-instant collision: fail loudly rather than silently reusing
+		// the older backup and losing the immediate previous binary.
+		return "", fmt.Errorf("backup %s already exists — refusing to overwrite; retry", backup)
+	} else if !os.IsNotExist(err) {
+		// Non-NotExist error (permissions, etc.) — treat as a real
+		// failure, not "already backed up".
+		return "", fmt.Errorf("backup stat: %w", err)
+	}
+	if err := copyFile(binary, backup); err != nil {
+		return "", fmt.Errorf("backup: %w", err)
+	}
+	fmt.Printf("backed up %s -> %s\n", binary, backup)
+	return backup, nil
 }
 
 // triggerHotSwapWithSnapshot requires a reply before signalling, including an
@@ -1698,7 +1737,22 @@ func extractSingleFile(tarball, relPath, dst string) error {
 // during an update; overwriting that inode in place risks SIGBUS/SIGSEGV on
 // demand-paging, while rename(2) leaves the old inode serving already-open
 // processes and only new execve's see the new file.
+//
+// Run as root it works with the rights of the account that owns dst's directory,
+// and the new file belongs to that account. In a directory only root can change
+// the file stays root's: the service user needs read and execute only, which
+// 0755 gives it.
 func installBinary(src, dst, user string) error {
+	account := accountForDir(filepath.Dir(dst), user)
+	in, err := openInstallSource(src, dst, account)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return account.run(func() error { return installOpenBinary(in, dst) })
+}
+
+func installOpenBinary(in io.Reader, dst string) error {
 	// M1 fix: use unpredictable temp name instead of predictable dst+".new"
 	// to prevent symlink-planting attacks by a lower-privileged user.
 	tmpFile, err := os.CreateTemp(filepath.Dir(dst), "urnetwork-new-*.tmp")
@@ -1709,7 +1763,7 @@ func installBinary(src, dst, user string) error {
 	// Keep the fd open and write through it — closing then reopening by
 	// path leaves a TOCTOU window where an attacker can swap the file for
 	// a symlink. Writing through the held fd writes to the real inode.
-	if err := copyFileToFd(src, tmpFile); err != nil {
+	if _, err := io.Copy(tmpFile, in); err != nil {
 		tmpFile.Close()
 		os.Remove(newPath)
 		return err
@@ -1719,36 +1773,15 @@ func installBinary(src, dst, user string) error {
 		os.Remove(newPath)
 		return err
 	}
-	// Apply mode/ownership through the HELD descriptor, not by path: a
+	// Apply the mode through the HELD descriptor, not by path: a
 	// lower-privileged writer in the temp dir can swap newPath for a
-	// symlink between tmpFile.Close() and a path-based os.Chmod/os.Chown,
-	// and those would follow it to an arbitrary target (update.go CRITICAL).
-	// fchmod/fchown on the open fd act on the real inode we wrote.
+	// symlink between tmpFile.Close() and a path-based os.Chmod,
+	// and that would follow it to an arbitrary target (update.go CRITICAL).
+	// fchmod on the open fd acts on the real inode we wrote.
 	if err := tmpFile.Chmod(0o755); err != nil {
 		tmpFile.Close()
 		os.Remove(newPath)
 		return err
-	}
-	// Under the root-owned OpenRC layout the binary must STAY root-owned:
-	// chowning it to the service user would hand the file itself to an
-	// unprivileged account that root later executes (update-time version
-	// verify, the next `sudo urnet-tools update`). The service user only
-	// needs read+exec, which the 0755 above already delivers. The chown
-	// exists for the user-session (systemd) layout, where the binary lives
-	// in the user's own tree and must be theirs to replace via updates run
-	// without root.
-	if user != "" && os.Geteuid() == 0 && !openrcTreeOwnedByRoot(dst) && !bsdTreeOwnedByRoot(dst) {
-		uid, gid, err := lookupUserIDs(user)
-		if err != nil {
-			tmpFile.Close()
-			os.Remove(newPath)
-			return fmt.Errorf("resolve uid/gid for %s: %w", user, err)
-		}
-		if err := tmpFile.Chown(uid, gid); err != nil {
-			tmpFile.Close()
-			os.Remove(newPath)
-			return fmt.Errorf("chown %s: %w", newPath, err)
-		}
 	}
 	// Close only after all metadata is applied via the fd.
 	if err := tmpFile.Close(); err != nil {
@@ -1828,22 +1861,6 @@ func copyFile(src, dst string) error {
 	// otherwise be lost and the copy reported successful.
 	if cerr = out.Close(); cerr != nil {
 		return fmt.Errorf("close %s: %w", dst, cerr)
-	}
-	return nil
-}
-
-// copyFileToFd copies src into an already-open file descriptor. This avoids
-// the TOCTOU between close and reopen that copyFile(src, dst) has when dst
-// was created with os.CreateTemp — an attacker can swap the file for a
-// symlink in the window between close and the OpenFile reopen.
-func copyFileToFd(src string, out *os.File) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	if _, err := io.Copy(out, in); err != nil {
-		return err
 	}
 	return nil
 }
@@ -2065,8 +2082,12 @@ func fileSHA256(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return readerSHA256(f)
+}
+
+func readerSHA256(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, r); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

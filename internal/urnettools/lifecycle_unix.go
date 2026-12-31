@@ -112,10 +112,20 @@ func removeTimerFile(p Provider, timer string, userScope bool) error {
 	} else {
 		path = "/etc/systemd/system/" + timer
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	remove := func() error { return os.Remove(path) }
+	if err := timerFileAccount(p, userScope).run(remove); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
+}
+
+// timerFileAccount is the account whose rights are used for a timer file. A
+// user timer lives in the account's home, so root must not follow a link there.
+func timerFileAccount(p Provider, userScope bool) *fileAccount {
+	if !userScope || !isRootImpl() {
+		return nil
+	}
+	return lookupFileAccount(p.User)
 }
 
 // writeTimerCalendar rewrites a timer unit's OnCalendar line and reloads. If
@@ -135,14 +145,22 @@ func writeTimerCalendar(timer string, p Provider, calendar string, userScope boo
 	} else {
 		path = "/etc/systemd/system/" + timer
 	}
-	data, err := os.ReadFile(path)
+	account := timerFileAccount(p, userScope)
+	var data []byte
+	err := account.run(func() (err error) {
+		data, err = os.ReadFile(path)
+		return err
+	})
+	write := func(text string) error {
+		return account.run(func() error { return writeTimerUnitAtomic(path, text) })
+	}
 	if os.IsNotExist(err) {
 		// Create the timer from scratch, mirroring the installer's
 		// template. Write to a temp file and rename so a crash mid-write
 		// never leaves a half-written unit (the shared progress.md
 		// atomicity rule applied to unit files too).
 		tmpl := renderUpdateTimer(timer, calendar)
-		if err := writeTimerUnitAtomic(path, tmpl); err != nil {
+		if err := write(tmpl); err != nil {
 			return fmt.Errorf("create timer %s: %w", timer, err)
 		}
 		return enableTimer(p, timer)
@@ -152,7 +170,7 @@ func writeTimerCalendar(timer string, p Provider, calendar string, userScope boo
 	if !strings.HasPrefix(string(data), "OnCalendar=") && !strings.Contains(string(data), "\nOnCalendar=") {
 		return fmt.Errorf("no OnCalendar line found in %s", path)
 	}
-	if err := writeTimerUnitAtomic(path, retimeUpdateTimer(timer, string(data), calendar)); err != nil {
+	if err := write(retimeUpdateTimer(timer, string(data), calendar)); err != nil {
 		return err
 	}
 	return enableTimer(p, timer)

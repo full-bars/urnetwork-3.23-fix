@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // recoverDeletedBinary restores a deleted-but-running provider binary from the
@@ -26,8 +27,8 @@ import (
 //
 // The write is atomic (copy to a temp sibling, then rename) so an in-flight
 // update installing a fresh binary at the same path can never be truncated by
-// a half-written recovery. When we are root the recreated file is chowned to
-// the provider user, so the provider keeps reading/exec'ing its own binary.
+// a half-written recovery. Root writes the file with the rights of the account
+// that owns the directory, so the provider keeps reading/exec'ing its own binary.
 func recoverDeletedBinary(binary string, pid int, user string) error {
 	procExe := "/proc/" + strconv.Itoa(pid) + "/exe"
 	target, err := os.Readlink(procExe)
@@ -44,6 +45,44 @@ func recoverDeletedBinary(binary string, pid int, user string) error {
 	}
 	defer in.Close()
 
+	account := accountForDir(filepath.Dir(binary), user)
+	if os.Geteuid() == 0 && user != "root" {
+		if account == nil && user == "" && !rootControlsDir(filepath.Dir(binary), nil) {
+			return fmt.Errorf("refusing to recover %s: the account that runs it has no name on this system", binary)
+		}
+		if err := checkRecoverSource(in, account); err != nil {
+			return fmt.Errorf("refusing to recover %s: %w", binary, err)
+		}
+	}
+	return account.run(func() error { return writeRecovered(in, procExe, binary) })
+}
+
+// checkRecoverSource decides whether root may copy a running image to disk. In
+// a directory only root can change, the image must be root's own provider
+// build. Elsewhere the account must already be able to read it.
+func checkRecoverSource(in *os.File, account *fileAccount) error {
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("the owner of the running image is unknown")
+	}
+	if account == nil {
+		if st.Uid != 0 || !uninstallProviderBuild(in) {
+			return fmt.Errorf("the running image is not a provider that root installed")
+		}
+		return nil
+	}
+	if int(st.Uid) != account.uid && fi.Mode().Perm()&0o004 == 0 {
+		return fmt.Errorf("the account may not read the running image")
+	}
+	return nil
+}
+
+// writeRecovered copies the running image to a temp file and moves it to binary.
+func writeRecovered(in *os.File, procExe, binary string) error {
 	// If the provider process exits mid-copy, /proc/<pid>/exe yields a
 	// TRUNCATED image. fstat the open handle for its real size and require a
 	// full read; a short, non-zero copy would otherwise pass the n==0 check and
@@ -76,26 +115,13 @@ func recoverDeletedBinary(binary string, pid int, user string) error {
 			_ = os.Remove(tmp)
 			return fmt.Errorf("recovered binary truncated during copy (got %d bytes, expected %d from %s)", n, want, procExe)
 		}
-		// Mode and ownership go on the HELD descriptor, not by path after the
-		// close: this runs as root in a directory the provider user can write,
-		// and a path-based chmod/chown lets that user swap tmp for a symlink
-		// (or the directory for another tree) in between. fchmod/fchown act on
-		// the inode that was just written.
+		// The mode goes on the HELD descriptor, not by path after the close: a
+		// path-based chmod lets the directory's owner swap tmp for a symlink
+		// in between. fchmod acts on the inode that was just written.
 		if err := out.Chmod(0o755); err != nil {
 			out.Close()
 			_ = os.Remove(tmp)
 			return fmt.Errorf("chmod %s: %w", tmp, err)
-		}
-		// Best-effort ownership fix when we are root and the provider runs as
-		// another user: the recreated file would otherwise be root-owned and
-		// break the provider's own read/exec of its binary. Not fatal on
-		// failure, but surfaced.
-		if os.Geteuid() == 0 && user != "" {
-			if uid, gid, lerr := lookupUserIDs(user); lerr == nil {
-				if cerr := out.Chown(uid, gid); cerr != nil {
-					fmt.Fprintf(os.Stderr, "note: recovered binary %s will be root-owned (chown to %s failed: %v) — provider may fail to exec it\n", binary, user, cerr)
-				}
-			}
 		}
 		if closeErr := out.Close(); closeErr != nil {
 			_ = os.Remove(tmp)

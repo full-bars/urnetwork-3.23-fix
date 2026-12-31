@@ -138,15 +138,29 @@ var uninstallTrustedDir = func(st *unix.Stat_t) bool {
 // /usr/local or /opt) is followed only when every directory on the whole
 // resolved path is one only root can change. A missing name is ENOENT.
 func openBinaryParent(parent string) (int, error) {
-	const flags = unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_RDONLY | unix.O_CLOEXEC
-	fd, err := unix.Open("/", flags, 0)
+	fd, trusted, links, err := walkBinaryParent(parent, uninstallTrustedDir)
 	if err != nil {
 		return -1, err
 	}
-	trusted, links := true, 0
+	if links > 0 && !trusted {
+		unix.Close(fd)
+		return -1, fmt.Errorf("symlinked path leads to a directory that others can change")
+	}
+	return fd, nil
+}
+
+// walkBinaryParent is the walk itself. trusted tells whether trust accepted
+// every directory it passed, and links how many symlinks it followed.
+func walkBinaryParent(parent string, trust func(*unix.Stat_t) bool) (fd int, trusted bool, links int, err error) {
+	const flags = unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_RDONLY | unix.O_CLOEXEC
+	fd, err = unix.Open("/", flags, 0)
+	if err != nil {
+		return -1, false, 0, err
+	}
+	trusted = true
 	check := func() {
 		var st unix.Stat_t
-		trusted = trusted && unix.Fstat(fd, &st) == nil && uninstallTrustedDir(&st)
+		trusted = trusted && unix.Fstat(fd, &st) == nil && trust(&st)
 	}
 	check()
 	parts := strings.Split(parent, "/")
@@ -167,23 +181,19 @@ func openBinaryParent(parent string) (int, error) {
 		n, linkErr := unix.Readlinkat(fd, part, buf)
 		if linkErr != nil || !trusted || links >= 40 {
 			unix.Close(fd)
-			return -1, err
+			return -1, false, links, err
 		}
 		links++
 		target := string(buf[:n])
 		if filepath.IsAbs(target) {
 			unix.Close(fd)
 			if fd, err = unix.Open("/", flags, 0); err != nil {
-				return -1, err
+				return -1, false, links, err
 			}
 		}
 		parts = append(strings.Split(target, "/"), parts...)
 	}
-	if links > 0 && !trusted {
-		unix.Close(fd)
-		return -1, fmt.Errorf("symlinked path leads to a directory that others can change")
-	}
-	return fd, nil
+	return fd, trusted, links, nil
 }
 
 func pinExternalBinary(parent, name string, parents *[]func() error) (func(string) error, error) {
