@@ -72,6 +72,9 @@ type extenderManager struct {
 	// (extender_bytes_tally.go)
 	bytesTally       *extenderBytesTally
 	bytesTallyLoaded bool
+
+	// the last traffic log line (extender_service_bytes.go)
+	trafficLog extenderTrafficLogState
 }
 
 var globalExtenderManager = newExtenderManager()
@@ -129,6 +132,7 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 				m.Reconcile("periodic check")
 				m.sampleTally()
 				m.sampleCarrierRates()
+				m.logExtenderTraffic(time.Now())
 				if role := m.Role(); role != nil {
 					role.logCamouflageStatus()
 				}

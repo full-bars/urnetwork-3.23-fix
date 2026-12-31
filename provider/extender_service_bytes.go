@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/extender"
@@ -87,4 +88,62 @@ func writeExtenderServiceByteMetrics(b *strings.Builder, counts extenderServiceB
 	fmt.Fprintf(b, "# TYPE urnet_extender_all_bytes_total counter\n")
 	fmt.Fprintf(b, "urnet_extender_all_bytes_total{direction=\"ingress\"} %d\n", total.IngressBytes)
 	fmt.Fprintf(b, "urnet_extender_all_bytes_total{direction=\"egress\"} %d\n", total.EgressBytes)
+}
+
+// extenderTrafficLogInterval is how often the log records what the extender
+// moved, so there is a history to read without a metrics collector.
+const extenderTrafficLogInterval = 15 * time.Minute
+
+type extenderTrafficLogState struct {
+	at   time.Time
+	last map[string]extenderBytesLifetime
+}
+
+// line returns the log line for the period since the last one, or "" when it is
+// not due or nothing moved. The totals are the saved ones, so they carry across
+// a replaced role.
+func (s *extenderTrafficLogState) line(now time.Time, totals map[string]extenderBytesLifetime) string {
+	if !s.at.IsZero() && now.Sub(s.at) < extenderTrafficLogInterval {
+		return ""
+	}
+	first := s.at.IsZero()
+	period := now.Sub(s.at)
+	last := s.last
+	s.at, s.last = now, totals
+	if first {
+		return ""
+	}
+	var relayed, own extenderBytesLifetime
+	var parts []string
+	for _, service := range extender.ExtenderByteServices() {
+		moved := totals[service].minus(last[service])
+		if moved.zero() {
+			continue
+		}
+		if service == extender.ExtenderByteServiceForward {
+			relayed = relayed.plus(moved)
+			continue
+		}
+		own = own.plus(moved)
+		parts = append(parts, fmt.Sprintf("%s %s", service, formatBytes(moved.IngressBytes+moved.EgressBytes)))
+	}
+	total := relayed.plus(own)
+	if total.zero() {
+		return ""
+	}
+	services := formatBytes(own.IngressBytes + own.EgressBytes)
+	if len(parts) > 0 {
+		services += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return fmt.Sprintf("🌉 [extender] traffic last %s, all of it, not billable figures: relayed %s, services %s, total %s (received %s, sent %s)",
+		period.Round(time.Minute), formatBytes(relayed.IngressBytes+relayed.EgressBytes), services,
+		formatBytes(total.IngressBytes+total.EgressBytes), formatBytes(total.IngressBytes), formatBytes(total.EgressBytes))
+}
+
+// logExtenderTraffic is called on the manager tick, after the tally sample.
+func (m *extenderManager) logExtenderTraffic(now time.Time) {
+	_, totals := m.serviceBytesLifetime()
+	if line := m.trafficLog.line(now, totals); line != "" {
+		tlog("%s\n", line)
+	}
 }

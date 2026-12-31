@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect/extender"
 )
@@ -152,5 +153,30 @@ func TestExtenderDiscoveryCountsDialedPeers(t *testing.T) {
 	}
 	if got := d.dialedBytes.Count(); got != (extender.ExtenderByteCount{EgressBytes: 30}) {
 		t.Fatalf("dialed = %+v", got)
+	}
+}
+
+func TestExtenderTrafficLogLine(t *testing.T) {
+	var state extenderTrafficLogState
+	start := time.Unix(1000, 0)
+	totals := map[string]extenderBytesLifetime{"forward": {IngressBytes: 100, EgressBytes: 100}}
+	if line := state.line(start, totals); line != "" {
+		t.Fatalf("first sample logged %q", line)
+	}
+	next := map[string]extenderBytesLifetime{
+		"forward": {IngressBytes: 1100, EgressBytes: 1100},
+		"gossip":  {IngressBytes: 500},
+	}
+	if line := state.line(start.Add(14*time.Minute), next); line != "" {
+		t.Fatalf("logged early: %q", line)
+	}
+	line := state.line(start.Add(15*time.Minute), next)
+	for _, want := range []string{"last 15m0s", "relayed " + formatBytes(2000), "gossip " + formatBytes(500), "total " + formatBytes(2500)} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("%q lacks %q", line, want)
+		}
+	}
+	if line := state.line(start.Add(30*time.Minute), next); line != "" {
+		t.Fatalf("idle period logged %q", line)
 	}
 }
