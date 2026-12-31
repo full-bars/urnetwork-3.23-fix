@@ -340,6 +340,16 @@ func stopUnitlessProvider(p Provider, force bool) error {
 	return fmt.Errorf("pid %d still alive after SIGKILL — the process may be unkillable or already reaped; check with ps", p.PID)
 }
 
+// The parenthesized comm in /proc/PID/stat can contain spaces and ')'.
+func procStatExited(stat string) bool {
+	end := strings.LastIndexByte(stat, ')')
+	if end < 0 {
+		return false
+	}
+	fields := strings.Fields(stat[end+1:])
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
 // processAlive reports whether a pid still runs and can receive signals. A
 // signal-0 probe never kills; ESRCH means the process is gone, EPERM means
 // it exists but belongs to another user. A zombie is treated as dead: the
@@ -350,8 +360,7 @@ func processAlive(pid int) bool {
 		return false
 	}
 	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		fields := strings.Fields(string(b))
-		if len(fields) >= 3 && (fields[2] == "Z" || fields[2] == "X") {
+		if procStatExited(string(b)) {
 			return false
 		}
 	}

@@ -5,7 +5,6 @@ package urnettools
 import (
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 )
 
@@ -18,8 +17,7 @@ func processAliveStrict(pid int) bool {
 		return false
 	}
 	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		fields := strings.Fields(string(b))
-		if len(fields) >= 3 && (fields[2] == "Z" || fields[2] == "X") {
+		if procStatExited(string(b)) {
 			return false
 		}
 	}
