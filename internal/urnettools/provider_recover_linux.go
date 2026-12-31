@@ -46,8 +46,11 @@ func recoverDeletedBinary(binary string, pid int, user string) error {
 	defer in.Close()
 
 	account := accountForDir(filepath.Dir(binary), user)
+	if os.Geteuid() == 0 && user == "root" && !uninstallProviderBuild(in) {
+		return fmt.Errorf("refusing to recover %s: the running image is not a provider build", binary)
+	}
 	if os.Geteuid() == 0 && user != "root" {
-		if account == nil && user == "" && !rootControlsDir(filepath.Dir(binary), nil) {
+		if account == nil && lookupFileAccount(user) == nil && !rootControlsDir(filepath.Dir(binary), nil) {
 			return fmt.Errorf("refusing to recover %s: the account that runs it has no name on this system", binary)
 		}
 		if err := checkRecoverSource(in, account); err != nil {
@@ -59,7 +62,9 @@ func recoverDeletedBinary(binary string, pid int, user string) error {
 
 // checkRecoverSource decides whether root may copy a running image to disk. In
 // a directory only root can change, the image must be root's own provider
-// build. Elsewhere the account must already be able to read it.
+// build. Elsewhere it must belong to the owner of the directory, or be a provider
+// build of root that the owner may read. The path comes from the process, so the
+// account that runs it could name a missing file in the home of another account.
 func checkRecoverSource(in *os.File, account *fileAccount) error {
 	fi, err := in.Stat()
 	if err != nil {
@@ -75,8 +80,11 @@ func checkRecoverSource(in *os.File, account *fileAccount) error {
 		}
 		return nil
 	}
-	if int(st.Uid) != account.uid && fi.Mode().Perm()&0o004 == 0 {
-		return fmt.Errorf("the account may not read the running image")
+	if int(st.Uid) == account.uid {
+		return nil
+	}
+	if st.Uid != 0 || fi.Mode().Perm()&0o004 == 0 || !uninstallProviderBuild(in) {
+		return fmt.Errorf("the running image does not belong to uid %d, the owner of the directory", account.uid)
 	}
 	return nil
 }

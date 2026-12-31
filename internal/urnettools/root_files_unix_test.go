@@ -262,7 +262,7 @@ func TestAccountWithoutANameKeepsItsUIDUntilTheInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	chownAll(t, nameless, filepath.Dir(bin), bin, filepath.Join(bin, "urnetwork"))
-	p := Provider{Binary: filepath.Join(bin, "urnetwork"), PID: 1 << 30}
+	p := Provider{Binary: filepath.Join(bin, "urnetwork"), PID: startAs(t, "/bin/sleep", nameless)}
 	account, err := accountForBinary(p)
 	if err != nil || account == nil || account.uid != nameless {
 		t.Fatalf("account = %+v, %v", account, err)
@@ -401,5 +401,212 @@ func TestVersionProbeDoesNotWaitForAChild(t *testing.T) {
 	})
 	if _, err := cmd.Output(); !errors.Is(err, exec.ErrWaitDelay) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// startAs runs prog, a copy of sleep, as uid and returns its process number.
+func startAs(t *testing.T, prog string, uid uint32) int {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/exe"); err != nil {
+		t.Skip("needs /proc")
+	}
+	cmd := exec.Command(prog, "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd.Process.Pid
+}
+
+func testImage(t *testing.T) string {
+	t.Helper()
+	image, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(image)
+}
+
+// A process can show any path in its own mount namespace, also a missing file in
+// the home of another account. Its image must not be copied there.
+func TestRecoveryDoesNotPlantAFileInAnotherHome(t *testing.T) {
+	base := needRealRoot(t)
+	home := filepath.Join(base, "home")
+	sleep, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		owner int
+		ok    bool
+	}{{otherUID, false}, {testUID, true}} {
+		path := filepath.Join(home, "authorized_keys")
+		writeTestFile(t, path, string(sleep), 0o755)
+		chownAll(t, testUID, home)
+		chownAll(t, c.owner, path)
+		// as root, because a container may not read the image of another uid
+		pid := startAs(t, path, 0)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		err := recoverDeletedBinary(path, pid, strconv.Itoa(c.owner))
+		_, statErr := os.Lstat(path)
+		if (err == nil) != c.ok || (statErr == nil) != c.ok {
+			t.Errorf("image of %d: %v, file: %v", c.owner, err, statErr)
+		}
+		_ = os.Remove(path)
+	}
+}
+
+func TestUpdateOfAProviderInAnotherAccountsDirectory(t *testing.T) {
+	base := needRealRoot(t)
+	home, attacker := filepath.Join(base, "home"), filepath.Join(base, "attacker")
+	notes, provider := filepath.Join(home, "notes"), filepath.Join(home, "urnetwork")
+	writeTestFile(t, notes, "notes", 0o644)
+	writeTestFile(t, provider, testImage(t), 0o755)
+	if err := os.Mkdir(attacker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(attacker, "l")); err != nil {
+		t.Fatal(err)
+	}
+	chownAll(t, testUID, home, notes, provider)
+	chownAll(t, otherUID, attacker)
+	other := strconv.Itoa(otherUID)
+	for _, c := range []struct {
+		path, user string
+		pid        int
+		ok         bool
+	}{
+		{provider, other, 1 << 30, true},                             // a service account
+		{provider, "root", 1 << 30, true},                            // root runs it
+		{notes, strconv.Itoa(testUID), 1 << 30, true},                // its own damaged file
+		{notes, "root", 0, true},                                     // a stopped service of root
+		{notes, other, 1 << 30, false},                               // not a provider
+		{notes, "", 1 << 30, false},                                  // the same without a name
+		{filepath.Join(home, "missing"), other, 1 << 30, false},      // would create a file
+		{filepath.Join(attacker, "l/urnetwork"), other, 1, false},    // can lead elsewhere later
+		{filepath.Join(attacker, "l/urnetwork"), "root", 1, false},   // the same
+		{filepath.Join(attacker, "l/urnetwork"), "", 1 << 30, false}, // the same
+	} {
+		a, err := accountForBinary(Provider{Binary: c.path, User: c.user, PID: c.pid})
+		if (err == nil) != c.ok || c.ok && (a == nil || a.uid != testUID) {
+			t.Errorf("%s as %q: %+v, %v", c.path, c.user, a, err)
+		}
+	}
+}
+
+// Under sudo on macOS every provider reads as root.
+func TestInstallKeepsTheCheckedAccount(t *testing.T) {
+	base := needRealRoot(t)
+	src, bin := filepath.Join(base, "staged"), filepath.Join(base, "home/bin")
+	writeTestFile(t, src, "new", 0o600)
+	p := Provider{Binary: filepath.Join(bin, "urnetwork"), User: "root"}
+	writeTestFile(t, p.Binary, "old", 0o755)
+	system, victim := filepath.Join(base, "daily"), filepath.Join(base, "victim")
+	for _, dir := range []string{system, victim} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chownAll(t, testUID, filepath.Dir(bin), bin, p.Binary)
+	chownAll(t, otherUID, victim)
+	account, err := accountForBinary(p)
+	if err != nil || account == nil {
+		t.Fatalf("account = %+v, %v", account, err)
+	}
+	user := installAccount(p, account)
+	if err := installBinary(src, p.Binary, user); err != nil || fileUID(t, p.Binary) != testUID {
+		t.Fatalf("a normal update: %v", err)
+	}
+	if err := os.Rename(bin, bin+".old"); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{system, victim} {
+		_ = os.Remove(bin)
+		if err := os.Symlink(target, bin); err != nil {
+			t.Fatal(err)
+		}
+		if err := installBinary(src, p.Binary, user); err == nil {
+			t.Errorf("root wrote into %s", target)
+		}
+		if entries, _ := os.ReadDir(target); len(entries) != 0 {
+			t.Errorf("%s got %v", target, entries)
+		}
+	}
+}
+
+// The account's service manager names the unit file, and the account can turn the
+// directory into a link to /etc/systemd/system after root has read the file.
+func TestUserUnitIsRewrittenWithTheAccountsRights(t *testing.T) {
+	base := needRealRoot(t)
+	const unit = "urnetwork-root-trust-test.service"
+	home, system := filepath.Join(base, "home"), filepath.Join(base, "etc/system")
+	units := filepath.Join(home, "units")
+	const text = "[Service]\nType=simple\n"
+	writeTestFile(t, filepath.Join(units, unit), text, 0o644)
+	writeTestFile(t, filepath.Join(system, unit), text, 0o644)
+	if err := os.Symlink(filepath.Dir(system), filepath.Join(home, "l")); err != nil {
+		t.Fatal(err)
+	}
+	chownAll(t, testUID, home, filepath.Join(units, unit))
+	// chown without a group is common: the group of the directory stays root
+	if err := os.Chown(units, testUID, 0); err != nil {
+		t.Fatal(err)
+	}
+	isUserUnitCacheMu.Lock()
+	isUserUnitCache[unit] = true
+	isUserUnitCacheMu.Unlock()
+	oldType, oldPath, oldReload := unitTypeFunc, unitFilePathFunc, daemonReloadFunc
+	t.Cleanup(func() { unitTypeFunc, unitFilePathFunc, daemonReloadFunc = oldType, oldPath, oldReload })
+	unitTypeFunc = func(Provider) (string, error) { return "simple", nil }
+	daemonReloadFunc = func(Provider) error { return nil }
+	p := Provider{User: strconv.Itoa(testUID), Unit: unit}
+	migrate := func(dir string) (bool, error) {
+		unitFilePathFunc = func(Provider) (string, error) { return filepath.Join(dir, unit), nil }
+		return migrateUnitToNotify(p)
+	}
+	if ok, err := migrate(units); !ok || err != nil || fileUID(t, filepath.Join(units, unit)) != testUID {
+		t.Errorf("a normal unit: %v %v", ok, err)
+	}
+	if ok, err := migrate(filepath.Join(home, "l/system")); ok || err == nil {
+		t.Error("root changed a unit through the account's link")
+	}
+	if data, _ := os.ReadFile(filepath.Join(system, unit)); string(data) != text {
+		t.Errorf("system unit = %q", data)
+	}
+	if entries, _ := os.ReadDir(system); len(entries) != 1 {
+		t.Errorf("the system directory got %v", entries)
+	}
+	// a unit for all users, in a directory only root can change
+	if ok, err := migrate(system); !ok || err != nil || fileUID(t, filepath.Join(system, unit)) != 0 {
+		t.Errorf("a unit of root: %v %v", ok, err)
+	}
+}
+
+func TestDirectoryOfAGroupOfTheAccountIsNotRoots(t *testing.T) {
+	base := needRealRoot(t)
+	for _, gid := range []int{0, 50} {
+		if err := os.Chown(base, 0, gid); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(base, 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if rootControlsDir(base, &fileAccount{uid: testUID, groups: []int{testUID, gid}}) {
+			t.Errorf("group %d can write, and the account is in it", gid)
+		}
+		if !rootControlsDir(base, &fileAccount{uid: testUID, groups: []int{testUID}}) {
+			t.Errorf("group %d: the account is not in it", gid)
+		}
+	}
+}
+
+func TestReusedProcessNumberIsNotTrusted(t *testing.T) {
+	needRealRoot(t)
+	cmd := exec.Command("/bin/true")
+	if err := dropToProcessOwner(cmd, startAs(t, "/bin/sleep", 0)); err == nil {
+		t.Fatal("a program of an account without a name would run as root")
 	}
 }

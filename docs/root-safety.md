@@ -10,6 +10,14 @@ When root updates such a provider, it works in the install directory with the
 rights of the account that owns the directory. New files belong to that account.
 `urnet-tools` runs the provider's `--version` as the owner of the file.
 
+An account can run a provider from the directory of another account. Root updates it
+only when the file there is a provider build and only root and the owner of the
+directory can change the path. Otherwise the update stops with "refusing to
+replace". Run the installer as the owner of the directory.
+
+Root also changes a user unit, its drop-in and its timer with the rights of the
+account.
+
 In a directory that only root can change, root replaces a file only when it is a
 provider build, and the new file belongs to root. A process of root must be a
 provider build as well, because any account can start a setuid program under the

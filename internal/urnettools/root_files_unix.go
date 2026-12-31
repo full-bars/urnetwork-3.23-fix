@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +24,10 @@ import (
 // process's own mount namespace). A check on a path followed by a use of the
 // path is therefore never enough. For such a directory root takes on the
 // account's own rights for the file steps, and the kernel refuses the rest.
+
+// pinnedAccount starts an account name that was settled by an earlier check. It is
+// followed by the uid, and accountForDir then no longer looks at the directory.
+const pinnedAccount = "#"
 
 // fileAccount is an account whose rights root uses for file work. A nil
 // *fileAccount means: keep the caller's own rights.
@@ -53,8 +58,7 @@ func lookupFileAccount(name string) *fileAccount {
 	a := &fileAccount{uid: int(uid), gid: int(gid), groups: []int{int(gid)}}
 	ids, _ := u.GroupIds()
 	for _, id := range ids {
-		// the BSDs and macOS accept 16 groups
-		if g, err := parseUnixID(id); err == nil && len(a.groups) < 16 && !slices.Contains(a.groups, int(g)) {
+		if g, err := parseUnixID(id); err == nil && !slices.Contains(a.groups, int(g)) {
 			a.groups = append(a.groups, int(g))
 		}
 	}
@@ -69,7 +73,7 @@ func rootControlsDir(dir string, a *fileAccount) bool {
 	fd, trusted, _, err := walkBinaryParent(dir, func(st *unix.Stat_t) bool {
 		mode := uint32(st.Mode)
 		return st.Uid == 0 && mode&0o002 == 0 &&
-			(mode&0o020 == 0 || st.Gid == 0 || a != nil && !slices.Contains(a.groups, int(st.Gid)))
+			(mode&0o020 == 0 || a == nil && st.Gid == 0 || a != nil && !slices.Contains(a.groups, int(st.Gid)))
 	})
 	if err != nil {
 		return false
@@ -85,6 +89,9 @@ func rootControlsDir(dir string, a *fileAccount) bool {
 func accountForDir(dir, username string) *fileAccount {
 	if os.Geteuid() != 0 || openrcTreeOwnedByRoot(dir) || bsdTreeOwnedByRoot(dir) {
 		return nil
+	}
+	if uid, ok := strings.CutPrefix(username, pinnedAccount); ok {
+		return lookupFileAccount(uid)
 	}
 	provider := lookupFileAccount(username)
 	if filepath.IsAbs(dir) && rootControlsDir(filepath.Clean(dir), provider) {
@@ -112,12 +119,16 @@ func (a *fileAccount) run(fn func() error) (err error) {
 		return fmt.Errorf("read own groups: %w", err)
 	}
 	gid := syscall.Getegid()
+	own := a.groups
+	if runtime.GOOS != "linux" && len(own) > 16 {
+		own = own[:16] // the limit of the BSDs and macOS
+	}
 	defer func() {
 		if rerr := errors.Join(syscall.Seteuid(0), syscall.Setegid(gid), syscall.Setgroups(groups)); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("take root rights back: %w", rerr))
 		}
 	}()
-	if serr := errors.Join(syscall.Setgroups(a.groups), syscall.Setegid(a.gid), syscall.Seteuid(a.uid)); serr != nil {
+	if serr := errors.Join(syscall.Setgroups(own), syscall.Setegid(a.gid), syscall.Seteuid(a.uid)); serr != nil {
 		return fmt.Errorf("take on the rights of uid %d: %w", a.uid, serr)
 	}
 	return fn()
@@ -130,7 +141,13 @@ func (a *fileAccount) run(fn func() error) (err error) {
 func accountForBinary(p Provider) (*fileAccount, error) {
 	dir := filepath.Dir(p.Binary)
 	a := accountForDir(dir, p.User)
-	if os.Geteuid() != 0 || a != nil || openrcTreeOwnedByRoot(dir) || bsdTreeOwnedByRoot(dir) {
+	if os.Geteuid() != 0 || openrcTreeOwnedByRoot(dir) || bsdTreeOwnedByRoot(dir) {
+		return a, nil
+	}
+	if a != nil {
+		if err := checkInstallOwner(p, a); err != nil {
+			return nil, err
+		}
 		return a, nil
 	}
 	// A stopped service that runs as root was named by root itself.
@@ -140,13 +157,87 @@ func accountForBinary(p Provider) (*fileAccount, error) {
 	if p.User == "root" {
 		return nil, checkRootProcess(p)
 	}
-	if p.User == "" && !rootControlsDir(dir, nil) {
+	if lookupFileAccount(p.User) == nil && !rootControlsDir(dir, nil) {
 		return nil, fmt.Errorf("refusing to replace %s: the account that runs it has no name on this system", p.Binary)
 	}
 	if !isProviderBuild(p.Binary) {
 		return nil, fmt.Errorf("refusing to replace %s: it is not a URnetwork provider build. If a provider belongs there, run the installer again", p.Binary)
 	}
 	return nil, nil
+}
+
+// checkInstallOwner decides whether root may work with the rights of a, the
+// owner of the directory of p.Binary. The account that runs p can make its
+// process show any path, so a directory of another account counts only when p
+// cannot redirect the path and a provider is installed there.
+func checkInstallOwner(p Provider, a *fileAccount) error {
+	runner := lookupFileAccount(p.User)
+	switch {
+	case runner != nil && runner.uid == a.uid:
+		return nil
+	case runner == nil && p.PID > 0 && p.User != "root" && processUID(p.PID) == a.uid:
+		return nil // the uid has no name in the password file
+	case p.PID == 0 && (p.User == "root" || p.User == ""):
+		return nil // a stopped service that root or the caller's own home named
+	}
+	fd, trusted, _, err := walkBinaryParent(filepath.Dir(p.Binary), func(st *unix.Stat_t) bool {
+		mode := uint32(st.Mode)
+		return (st.Uid == 0 || int(st.Uid) == a.uid) && (mode&0o002 == 0 || mode&unix.S_ISVTX != 0)
+	})
+	if err != nil {
+		return fmt.Errorf("refusing to replace %s: %w", p.Binary, err)
+	}
+	unix.Close(fd)
+	if !trusted {
+		return fmt.Errorf("refusing to replace %s: accounts other than uid %d can change the path to it", p.Binary, a.uid)
+	}
+	build := false
+	if err := a.run(func() error { build = isProviderBuild(p.Binary); return nil }); err != nil {
+		return err
+	}
+	if !build && p.User == "root" {
+		return checkRootProcess(p)
+	}
+	if !build {
+		return fmt.Errorf("refusing to replace %s: it belongs to uid %d, another account runs it, and it is not a URnetwork provider build. If a provider belongs there, run the installer again", p.Binary, a.uid)
+	}
+	return nil
+}
+
+// processUID returns the uid the kernel reports for a process, or -1.
+func processUID(pid int) int {
+	if runtime.GOOS != "linux" {
+		return -1
+	}
+	fi, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	if err != nil {
+		return -1
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return -1
+	}
+	return int(st.Uid)
+}
+
+// unitFileAccount returns the account whose rights root uses for the unit files
+// in dir. The account's own service manager named dir, and the account can turn
+// it into a link to /etc/systemd/system between two steps.
+func unitFileAccount(p Provider, dir string) (*fileAccount, error) {
+	if os.Geteuid() != 0 || p.User == "" || p.User == "root" || !isUserUnit(p.Unit) {
+		return nil, nil
+	}
+	a := lookupFileAccount(p.User)
+	if a == nil {
+		a = accountForDir(homeForUser(p.User), "")
+	}
+	if rootControlsDir(filepath.Clean(dir), a) {
+		return nil, nil
+	}
+	if a == nil {
+		return nil, fmt.Errorf("root does not change unit files in %s: account %s is unknown", dir, p.User)
+	}
+	return a, nil
 }
 
 // checkRootProcess refuses a root process that is no provider. Any account can
@@ -161,12 +252,12 @@ func checkRootProcess(p Provider) error {
 	return fmt.Errorf("refusing to use %s: process %d runs as root and is not a URnetwork provider build", p.Binary, p.PID)
 }
 
-// installAccount is the account installBinary gets for p. A process whose uid
-// has no name keeps the uid that was checked: with an empty name, a directory
-// swapped for a link later would be written with root's own rights.
+// installAccount is the account installBinary gets for p. It keeps the uid that
+// was checked: a directory swapped for a link later must not be written with the
+// rights of root, or of whoever owns the place the link leads to.
 func installAccount(p Provider, a *fileAccount) string {
-	if p.User == "" && a != nil {
-		return strconv.Itoa(a.uid)
+	if a != nil {
+		return pinnedAccount + strconv.Itoa(a.uid)
 	}
 	return p.User
 }
@@ -287,8 +378,18 @@ func dropToProcessOwner(cmd *exec.Cmd, pid int) error {
 	if !ok {
 		return fmt.Errorf("cannot tell which account it runs as")
 	}
+	// The process can be gone and its number taken by one of another account,
+	// also by a setuid program. The uid of the discovered process has no name.
+	if _, err := user.LookupId(strconv.FormatUint(uint64(st.Uid), 10)); err == nil {
+		return fmt.Errorf("process %d now belongs to another account", pid)
+	}
 	if st.Uid != 0 {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
+		return nil
+	}
+	// a container without a password file
+	if !rootControlsDir(filepath.Dir(cmd.Path), nil) || !isProviderBuild(cmd.Path) {
+		return fmt.Errorf("root does not run %s", cmd.Path)
 	}
 	return nil
 }

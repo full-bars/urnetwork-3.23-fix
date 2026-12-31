@@ -125,7 +125,11 @@ func timerFileAccount(p Provider, userScope bool) *fileAccount {
 	if !userScope || !isRootImpl() {
 		return nil
 	}
-	return lookupFileAccount(p.User)
+	if a := lookupFileAccount(p.User); a != nil {
+		return a
+	}
+	// a directory service can know a name that this program cannot look up
+	return accountForDir(homeForUser(p.User), "")
 }
 
 // writeTimerCalendar rewrites a timer unit's OnCalendar line and reloads. If

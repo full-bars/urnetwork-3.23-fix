@@ -55,17 +55,26 @@ func reconcileSigpipeRestart(p Provider, run sigpipeRunner, dirFor func(Provider
 		return false, fmt.Errorf("drop-in dir: %w", err)
 	}
 	path := filepath.Join(dir, sigpipeDropInName)
-	existing, err := readUnitFile(path)
+	// filepath.Dir: the drop-in directory itself may not exist yet
+	account, err := unitFileAccount(p, filepath.Dir(dir))
+	if err != nil {
+		return false, err
+	}
+	var existing []byte
+	err = account.run(func() (err error) {
+		existing, err = readUnitFile(path)
+		return err
+	})
 	if err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("read drop-in: %w", err)
 	}
 	if string(existing) == sigpipeDropInContent {
 		return false, fmt.Errorf("SIGPIPE restart drop-in is present but ineffective (%s); check later overrides", state)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := account.run(func() error { return os.MkdirAll(dir, 0o755) }); err != nil {
 		return false, fmt.Errorf("mkdir drop-in dir: %w", err)
 	}
-	if err := replaceUnitFileIn(p.StateHome, path, []byte(sigpipeDropInContent)); err != nil {
+	if err := account.run(func() error { return replaceUnitFileIn(p.StateHome, path, []byte(sigpipeDropInContent)) }); err != nil {
 		return false, fmt.Errorf("write drop-in: %w", err)
 	}
 	if err := reload(p); err != nil {

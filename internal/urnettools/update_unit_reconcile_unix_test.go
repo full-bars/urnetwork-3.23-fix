@@ -39,7 +39,11 @@ func fakeUnit(t *testing.T, content string) (Provider, string, *int) {
 	unitFilePathFunc = func(Provider) (string, error) { return path, nil }
 	daemonReloadFunc = func(Provider) error { reloads++; return nil }
 
-	return Provider{Unit: "urnetwork.service", User: "provider"}, path, &reloads
+	user := "provider"
+	if os.Geteuid() == 0 {
+		user = "root" // root needs an account that exists
+	}
+	return Provider{Unit: "urnetwork.service", User: user}, path, &reloads
 }
 
 func readUnit(t *testing.T, path string) string {

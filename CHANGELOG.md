@@ -25,6 +25,9 @@
 - Root updates and provider commands refuse a root process that is not a provider build. Before, any account could start a setuid program under the name `urnetwork`, and a root update replaced that program.
 - `sudo urnet-tools` on macOS runs the account's provider binary as the account, not as root. The login and update agents, and `self-heal` without a target, write to the account's home with the account's rights.
 - Root changes a unit file outside the account's home only when it has the name of the unit. The account's own service manager reports that path.
+- An update by root keeps the account it checked until the new file is in place, also under `sudo` on macOS and in a rollback. It changes a provider in another account's directory only when a provider build is installed there and nobody else can change the path.
+- Recovery of a deleted provider binary no longer copies the program of one account into the home of another account.
+- Root changes a user unit and its drop-in with the account's rights.
 - A provider binary that leaves a child running can no longer hold the version check open.
 - Root has its own copy of `urnet-tools`. `/usr/local/bin/urnet-tools`, `urtop` and `urlogs` are launchers that start it for root, and start the account's own copy for the account. See `docs/root-safety.md`.
 - `urnet-tools extender setup` gives the port capability only to a provider build.

@@ -2140,8 +2140,15 @@ func migrateUnitToNotify(p Provider) (bool, error) {
 	}
 
 	// Read the current unit file.
-	content, err := readUnitFile(unitPath)
+	account, err := unitFileAccount(p, filepath.Dir(unitPath))
 	if err != nil {
+		return false, err
+	}
+	var content []byte
+	if err := account.run(func() (err error) {
+		content, err = readUnitFile(unitPath)
+		return err
+	}); err != nil {
 		return false, fmt.Errorf("read unit file %s: %w", unitPath, err)
 	}
 
@@ -2160,12 +2167,12 @@ func migrateUnitToNotify(p Provider) (bool, error) {
 	// through a descriptor-pinned handle (see writeUnitBackup): a user
 	// unit lives in a directory the provider user controls, and this runs
 	// as root.
-	if err := writeUnitBackupIn(p.StateHome, unitPath, content); err != nil {
+	if err := account.run(func() error { return writeUnitBackupIn(p.StateHome, unitPath, content) }); err != nil {
 		return false, fmt.Errorf("backup unit file %s: %w", unitPath, err)
 	}
 	fmt.Printf("backed up unit file %s -> %s\n", unitPath, unitPath+".bak")
 
-	if err := replaceUnitFileIn(p.StateHome, unitPath, []byte(newContent)); err != nil {
+	if err := account.run(func() error { return replaceUnitFileIn(p.StateHome, unitPath, []byte(newContent)) }); err != nil {
 		return false, fmt.Errorf("write updated unit file: %w", err)
 	}
 	fmt.Printf("migrated %s from Type=simple to Type=notify\n", unitPath)
@@ -2465,15 +2472,22 @@ func demoteUnitToSimple(p Provider) (bool, error) {
 	if unitPath == "" {
 		return false, fmt.Errorf("unit %s has no FragmentPath, cannot restore Type=simple", p.Unit)
 	}
-	content, err := readUnitFile(unitPath)
+	account, err := unitFileAccount(p, filepath.Dir(unitPath))
 	if err != nil {
+		return false, err
+	}
+	var content []byte
+	if err := account.run(func() (err error) {
+		content, err = readUnitFile(unitPath)
+		return err
+	}); err != nil {
 		return false, fmt.Errorf("read unit file %s: %w", unitPath, err)
 	}
 	newContent, changed := rewriteUnitContentToSimple(string(content))
 	if !changed {
 		return false, fmt.Errorf("unit %s is effectively Type=%s but %s has no matching notify type to demote; check its drop-ins", p.Unit, typ, unitPath)
 	}
-	if err := replaceUnitFileIn(p.StateHome, unitPath, []byte(newContent)); err != nil {
+	if err := account.run(func() error { return replaceUnitFileIn(p.StateHome, unitPath, []byte(newContent)) }); err != nil {
 		return false, fmt.Errorf("write unit file %s: %w", unitPath, err)
 	}
 	fmt.Printf("restored %s to Type=simple\n", unitPath)
@@ -2509,6 +2523,9 @@ func writeUnitBackupIn(root, unitPath string, content []byte) error {
 		return err
 	}
 	defer h.Close()
+	if os.Geteuid() != 0 {
+		h.keepCreatorOwnership() // only root can give a file to the directory's group
+	}
 	return h.writeOwned(name, content, 0o644)
 }
 
@@ -2532,6 +2549,9 @@ func replaceUnitFileIn(root, unitPath string, content []byte) error {
 		return err
 	}
 	defer h.Close()
+	if os.Geteuid() != 0 {
+		h.keepCreatorOwnership() // only root can give a file to the directory's group
+	}
 	if err := h.writeOwned(tmpName, content, 0o644); err != nil {
 		return err
 	}

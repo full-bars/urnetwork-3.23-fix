@@ -20,6 +20,8 @@ func runAsFileOwner(cmd *exec.Cmd, _ string) ([]byte, error) { return cmd.Output
 
 func accountRightsHint(err error, _ string, _ *fileAccount) error { return err }
 
+func unitFileAccount(Provider, string) (*fileAccount, error) { return nil, nil }
+
 func dropToProcessOwner(*exec.Cmd, int) error { return nil }
 
 func dropToTreeOwner(*exec.Cmd, Provider, string) bool { return false }
