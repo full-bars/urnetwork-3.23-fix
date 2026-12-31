@@ -535,6 +535,19 @@ func (r *identityRecovery) prepareDispatch(path, key string, deadline time.Time,
 }
 
 func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherConfig, account, oldToken, oldID, network string, since time.Time, recheck func(context.Context, string) (bool, error), store *clientJWTStore, requireSaved bool) recoveryResult {
+	// Every exit releases what is held, a contained panic included: the watcher
+	// starts again after one, and a kept hold would stop every later replacement
+	// and hot restart. The newest hold goes first.
+	var holds []func()
+	releaseHolds := func() {
+		held := holds
+		holds = nil
+		for _, release := range held {
+			defer release()
+		}
+	}
+	defer releaseHolds()
+
 	path := recoveryBudgetPath(network)
 	if path == "" || !identityRecoveryEnabled() {
 		return recoveryResult{reason: "disabled or unverified account"}
@@ -581,6 +594,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		// giving the turn up.
 		select {
 		case identityMint <- struct{}{}:
+			holds = append(holds, func() { <-identityMint })
 		case <-ctx.Done():
 			return recoveryResult{reason: "canceled"}
 		}
@@ -590,11 +604,10 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		deadline := reservedAt.Add(recoverySpacing + recoveryJitter(recoverySpacingJitter))
 		granted, wait, err := reserveRecoveryUntil(path, cfg.IdentityKey, reservedAt, deadline)
 		if err != nil {
-			<-identityMint
 			return recoveryResult{reason: "budget or storage", retry: time.Hour}
 		}
 		if !granted {
-			<-identityMint
+			releaseHolds()
 			if wait <= 0 {
 				wait = recoverySpacing
 			}
@@ -612,16 +625,14 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		release, err := r.admit(ctx, 0)
 		if err != nil {
 			giveBack()
-			<-identityMint
 			if ctx.Err() != nil {
 				return recoveryResult{reason: "canceled"}
 			}
 			return recoveryResult{reason: "admission", retry: time.Minute}
 		}
+		holds = append(holds, release)
 		abort := func(reason string, retry time.Duration) recoveryResult {
 			giveBack()
-			release()
-			<-identityMint
 			return recoveryResult{reason: reason, retry: retry}
 		}
 		if !current() {
@@ -658,8 +669,8 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		if !identityHandoff.TryRLock() {
 			return abort("handoff", time.Minute)
 		}
+		holds = append(holds, identityHandoff.RUnlock)
 		if !current() {
-			identityHandoff.RUnlock()
 			return abort("ownership or hold changed", time.Minute)
 		}
 		valid := func() bool {
@@ -668,13 +679,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 				(recheck == nil || now().Sub(since) < recoveryRecheckAfter)
 		}
 		if !r.prepareDispatch(path, cfg.IdentityKey, deadline, &cooldown, valid) {
-			identityHandoff.RUnlock()
 			return abort("budget or ownership changed before dispatch", time.Minute)
-		}
-		unlockAll := func() {
-			identityHandoff.RUnlock()
-			release()
-			<-identityMint
 		}
 
 		recoveryAttempted.Add(1)
@@ -696,27 +701,23 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 				next := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: now()}
 				if rotateErr := store.rotate(cfg.IdentityKey, oldID, expected, existed, next, owned); rotateErr != nil {
 					wait, _ := recordRecoveryLost(path, cfg.IdentityKey, now())
-					unlockAll()
 					if wait <= 0 {
 						wait = recoveryLostFirst
 					}
 					return recoveryResult{reason: "ownership changed or storage failed", retry: wait}
 				}
 				_ = recordRecoverySuccess(path, cfg.IdentityKey, now())
-				unlockAll()
 				return recoveryResult{next: next, reason: "stored"}
 			}
 		}
 		if retryAfter, refused := recoveryRefusal(err); refused {
 			hold, holdErr := recordRecoveryRefusalTurn(path, cfg.IdentityKey, retryAfter, now())
-			unlockAll()
 			if holdErr != nil {
 				return recoveryResult{reason: "hold write failed", retry: time.Hour}
 			}
 			return recoveryResult{reason: "client or rate limit", retry: hold}
 		}
 		wait, lostErr := recordRecoveryLost(path, cfg.IdentityKey, now())
-		unlockAll()
 		if lostErr != nil {
 			return recoveryResult{reason: "create failed", retry: time.Hour}
 		}
