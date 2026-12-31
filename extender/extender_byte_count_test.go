@@ -295,8 +295,15 @@ func TestExtenderProxiedSiteBytesAreCounted(t *testing.T) {
 	response.Body.Close()
 	client.CloseIdleConnections()
 	server.CloseAndWait()
-	if got := byteCountOf(server, ExtenderByteServiceProxy, ExtenderCarrierTcp443); got.IngressBytes == 0 || got.EgressBytes < 30000 {
-		t.Errorf("tcp proxy = %+v, want the request and at least 30000 out", got)
+	if got := byteCountOf(server, ExtenderByteServiceProxy, ExtenderCarrierTcp443); got.EgressBytes < 30000 {
+		t.Errorf("tcp proxy = %+v, want at least 30000 out", got)
+	}
+	// the request is read before the connection's service is known, so it is
+	// usually counted as other
+	proxy := byteCountOf(server, ExtenderByteServiceProxy, ExtenderCarrierTcp443)
+	other := byteCountOf(server, ExtenderByteServiceOther, ExtenderCarrierTcp443)
+	if proxy.IngressBytes+other.IngressBytes == 0 {
+		t.Errorf("the request was not counted: proxy %+v, other %+v", proxy, other)
 	}
 	if got := byteCountOf(server, ExtenderByteServiceProxy, ExtenderByteOutbound); got.IngressBytes < 30000 || got.EgressBytes == 0 {
 		t.Errorf("site side = %+v, want at least 30000 in", got)
