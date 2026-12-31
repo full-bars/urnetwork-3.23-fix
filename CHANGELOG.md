@@ -20,6 +20,11 @@
 
 ### Security
 
+- Root updates of a provider in another account's home use that account's rights for backup, install, rollback and recovery. Before, any account on the host could make a root update write a file into a system directory by running a process with a chosen path.
+- `urnet-tools` run as root no longer starts the account's provider binary as root to read its version.
+- Root has its own copy of `urnet-tools`. `/usr/local/bin/urnet-tools`, `urtop` and `urlogs` are launchers that start it for root, and start the account's own copy for the account. See `docs/root-safety.md`.
+- `urnet-tools extender setup` gives the port capability only to a provider build.
+- The OpenRC installer links root's `urnet-tools` to root's copy also when the install is in a home, and changes the owner of the state directory only inside the service account's home.
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
