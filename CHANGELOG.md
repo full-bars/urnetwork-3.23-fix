@@ -20,6 +20,7 @@
 
 ### Security
 
+- The Docker login panic line is logged as `PANIC: [redacted]`. A panic value can hold credentials, so it is not written to the log or the failure log.
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
@@ -46,6 +47,7 @@
 
 ### Extender
 
+- **Extender traffic is logged every 15 minutes.** The provider writes `[extender] traffic last 15m` with the relayed bytes, the extender service bytes, the total and the received and sent split. These figures are not billable. The first line comes after the first period.
 - **The log says when a carrier is lost or recovered.** At most one `[extender]` line per 5 minutes counts the losses and recoveries of tcp 443, udp 443, udp 4053, udp 53 and WebRTC. A window without a change writes nothing, and pending counts are written when the provider stops.
 - **Each extender carrier has its own switch.** `urnet-tools set extender-tcp443`, `extender-udp443`, `extender-udp4053` and `extender-udp53`, or the matching `URNETWORK_EXTENDER_*` variables. All are on by default. With all four off and the WebRTC carrier off, the extender stays idle.
 - **WebRTC sessions are limited.** One extender answers at most 64 sessions at once, and 8 from one source.
@@ -104,6 +106,11 @@
 
 ### Fixed
 
+- **A panic no longer ends the provider.** A panic in a control command, a slot UDP loop or the sign-in renewal watcher is logged with its stack, and the provider keeps running. The renewal watcher starts again. A panic in a UDP or IPv6 proxy probe is logged with its stack. The proxy keeps its last verdict, or `unknown`, and a capability scan can end incomplete.
+- **A failed identity replacement releases its locks.** A panic during a replacement no longer keeps the create turn, the admission slot or the handoff lock, so later replacements and hot restarts do not wait forever.
+- **A closed session frees its capacity slot.** A session that left the map during cleanup could be refused at the limit while a slot was free.
+- **A verified visit is no longer counted as TLS only.** A restart could race the promotion of a new session epoch.
+- **The Tailscale `/metrics` check reads the answer.** If the Tailscale port is taken, the provider checks whether its own `/metrics` answers there. If it does, the start line says so instead of a failure.
 - **Uninstall removes the command links and PATH lines the installer added.** `urnet-tools uninstall` and the Linux uninstall script remove the links `urnet-tools`, `urnetwork`, `provider`, `urtop` and `urlogs` that point into the install. They look in `~/.local/bin` and `/usr/local/bin`. They also remove each `# == urnetwork-provider start` to `# == urnetwork-provider end` block that names the install, from `~/.bashrc`, `~/.profile` and `~/.zshrc`. Links and blocks of another install stay. A block with no end line stays. The Linux script accepts `-y`, `--yes`, `-f` and `--force`.
 - **Adding proxies no longer turns H3 off.** A node that gains proxies while running goes back to the `h3` default, `direct` (or `on` with `URNETWORK_H3`). Before, it applied `off` until the next restart. `urnet-tools unset h3` on a direct-only node now gives `on`, the same as a restart.
 - **A flapping proxy waits longer before it reconnects.** A proxy that keeps dropping and reconnecting backs off up to 15 minutes between tries.
