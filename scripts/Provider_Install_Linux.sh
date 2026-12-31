@@ -3218,12 +3218,21 @@ openrc_revive_target ()
     openrc_revive_dir=""
     openrc_revive_cron=""
     # busybox crond runs /etc/periodic from its crontab; other crons run
-    # /etc/cron.hourly.
-    if [ -x "$openrc_init_dir/crond" ] && [ -d "$openrc_periodic_dir" ] \
-        && grep -q 'periodic/hourly' "$openrc_crontab_file" 2>/dev/null; then
-        openrc_revive_dir="$openrc_periodic_dir"
-        openrc_revive_cron=crond
-    elif [ -d "$openrc_cron_dir" ]; then
+    # /etc/cron.hourly. /etc/crontabs/root is typically 0600 root:root (and
+    # /etc/crontabs 0700 on Alpine), so read it via ${SUDO:-} when available.
+    # For the non-root manual-instructions path (no SUDO) when the crontab is
+    # unreadable, assume Alpine's periodic queue instead of dropping the job.
+    if [ -x "$openrc_init_dir/crond" ] && [ -d "$openrc_periodic_dir" ]; then
+        openrc_crontab_dir="$(dirname "$openrc_crontab_file")"
+        if ${SUDO:-} grep -Eq '^[[:space:]]*[^#].*periodic/hourly' "$openrc_crontab_file" 2>/dev/null \
+            || { [ -z "${SUDO:-}" ] && [ "$(id -u)" -ne 0 ] \
+                 && { { [ -d "$openrc_crontab_dir" ] && [ ! -r "$openrc_crontab_dir" ]; } \
+                      || { [ -e "$openrc_crontab_file" ] && [ ! -r "$openrc_crontab_file" ]; }; }; }; then
+            openrc_revive_dir="$openrc_periodic_dir"
+            openrc_revive_cron=crond
+        fi
+    fi
+    if [ -z "$openrc_revive_dir" ] && [ -d "$openrc_cron_dir" ]; then
         for openrc_cron_name in cronie crond vixie-cron dcron fcron cron; do
             if [ -x "$openrc_init_dir/$openrc_cron_name" ]; then
                 openrc_revive_dir="$openrc_cron_dir"

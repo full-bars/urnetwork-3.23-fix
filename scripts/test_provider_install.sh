@@ -645,6 +645,58 @@ test_openrc_revive_install_on_busybox_crond() {
 }
 test_openrc_revive_install_on_busybox_crond
 
+test_openrc_revive_target_uses_sudo_and_ignores_comments() {
+    revive_test_env
+    mkdir -p "$RV/periodic/hourly" "$RV/crontabs"
+    revive_add_cron_service crond
+    # Commented-out periodic/hourly must not match.
+    printf '# 0 * * * * run-parts /etc/periodic/hourly\n' > "$RV/crontabs/root"
+    local rc=0
+    PT_RV="$RV" bash -c '
+        . "$URNET_LIB"
+        openrc_periodic_dir="$PT_RV/periodic/hourly"
+        openrc_cron_dir="$PT_RV/no-cron"
+        openrc_crontab_file="$PT_RV/crontabs/root"
+        openrc_init_dir="$PT_RV/init.d"
+        openrc_revive_target
+    ' || rc=$?
+    assert_eq "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)" "commented-out periodic/hourly line is ignored"
+
+    # Active line read via SUDO when SUDO is set.
+    printf '0 * * * * run-parts /etc/periodic/hourly\n' > "$RV/crontabs/root"
+    printf '#!/bin/sh\necho "sudo $*" >> "%s/sudo-calls"\nexec "$@"\n' "$RV" > "$RV/stub/fakesudo"
+    chmod 755 "$RV/stub/fakesudo"
+    local dir=""
+    dir="$(PT_RV="$RV" bash -c '
+        . "$URNET_LIB"
+        openrc_periodic_dir="$PT_RV/periodic/hourly"
+        openrc_cron_dir="$PT_RV/no-cron"
+        openrc_crontab_file="$PT_RV/crontabs/root"
+        openrc_init_dir="$PT_RV/init.d"
+        PATH="$PT_RV/stub:$PATH"
+        SUDO=fakesudo openrc_revive_target && echo "$openrc_revive_dir"
+    ')"
+    assert_eq "$RV/periodic/hourly" "$dir" "SUDO reads crontab and picks periodic/hourly"
+    assert_eq "1" "$(grep -c '^sudo grep ' "$RV/sudo-calls")" "openrc_revive_target invokes grep through SUDO"
+
+    # Non-root manual-instructions path (no SUDO) with unreadable 0600 crontab.
+    if [ "$(id -u)" -ne 0 ]; then
+        chmod 000 "$RV/crontabs/root"
+        dir="$(PT_RV="$RV" bash -c '
+            . "$URNET_LIB"
+            openrc_periodic_dir="$PT_RV/periodic/hourly"
+            openrc_cron_dir="$PT_RV/no-cron"
+            openrc_crontab_file="$PT_RV/crontabs/root"
+            openrc_init_dir="$PT_RV/init.d"
+            SUDO= openrc_revive_target && echo "$openrc_revive_dir"
+        ')"
+        chmod 600 "$RV/crontabs/root"
+        assert_eq "$RV/periodic/hourly" "$dir" "non-root without SUDO still targets periodic/hourly when crontab is unreadable"
+    fi
+    rm -rf "$RV"
+}
+test_openrc_revive_target_uses_sudo_and_ignores_comments
+
 test_openrc_revive_install_on_cron_hourly() {
     revive_test_env
     mkdir -p "$RV/cron.hourly"
