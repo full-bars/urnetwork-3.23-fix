@@ -1120,7 +1120,7 @@ func prepareStartupOverrides(state *controlState, loadErr error, candidate bool)
 	}
 	doubt := readConnectionDoubt(state, loadErr)
 	mergePendingOverridesAtStartup(state)
-	doubt.settle(state, true)
+	doubt.settle(state)
 }
 
 // startTakeoverControl distinguishes an actual bind from a background retry.

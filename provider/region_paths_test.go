@@ -485,3 +485,76 @@ func TestRegionRetiredWriterCannotRestoreGrant(t *testing.T) {
 		t.Fatal("successor settings lost", err)
 	}
 }
+
+func TestRegionQueueMovesDuringRead(t *testing.T) {
+	resetRegionPolicy(t)
+	dir := filepath.Join(withTempHome(t), ".urnetwork")
+	writeRegionFile(t, dir, controlQueueFile, `[{"op":"set","key":"connection_region","value":"ir"}]`)
+	first := true
+	code := readStoredRegion(dir, func(path string) (*controlState, error) {
+		state, err := loadControlStateFrom(path)
+		if first {
+			first = false
+			mergePendingOverrides(newControlState())
+		}
+		return state, err
+	})
+	if code != "ir" {
+		t.Fatalf("region lost across merge: %q", code)
+	}
+}
+
+// A damaged claim only decides the region while it is the newest file that
+// speaks for it: an older readable op cannot hide it, a later one replaces it.
+func TestRegionDamagedClaimOrder(t *testing.T) {
+	for _, newest := range []string{"damaged", "valid", "queue"} {
+		resetRegionPolicy(t)
+		dir := filepath.Join(withTempHome(t), ".urnetwork")
+		writeRegionFile(t, dir, "provider_state.json", `{"version":2,"values":{}}`)
+		first := filepath.Base(controlClaimPath(dir, 1, "0123456789abcdef0123456789abcdef"))
+		second := filepath.Base(controlClaimPath(dir, 2, "0123456789abcdef0123456789abcdef"))
+		writeRegionFile(t, dir, first, `[{"op":"set","key":"connection_region","value":"off"}]`)
+		want := unknownRegion
+		switch newest {
+		case "damaged":
+			writeRegionFile(t, dir, second, `[{"op":"set","key":"connection_region","value":"ir"`)
+		case "valid":
+			writeRegionFile(t, dir, second, `[{"op":"set","key":"connection_region","value":"ir"}]`)
+			want = "ir"
+		case "queue":
+			writeRegionFile(t, dir, second, `[{"op":"set","key":"connection_region","value":"ir"`)
+			writeRegionFile(t, dir, "pending_overrides.json", `[{"op":"set","key":"connection_region","value":"off"}]`)
+			want = ""
+		}
+		if code := storedConnectionRegion(dir); code != want {
+			t.Fatalf("newest %s: %q, want %q", newest, code, want)
+		}
+	}
+}
+
+func TestRegionFailedClaimAndDamagedWithdrawal(t *testing.T) {
+	for _, damaged := range []bool{true, false} {
+		resetRegionPolicy(t)
+		dir := filepath.Join(withTempHome(t), ".urnetwork")
+		writeRegionFile(t, dir, "provider_state.json", `{"connection_recovery":"on"}`)
+		data := `[{"op":"set","key":"connection_region","value":"ir"},{"op":"clear","key":"connection_recovery"}]`
+		if damaged {
+			writeRegionFile(t, dir, filepath.Base(controlClaimPath(dir, 1, "0123456789abcdef0123456789abcdef")), data[:len(data)-2])
+			if storedConnectionRegion(dir) == "" {
+				t.Fatal("command ignored damaged claim")
+			}
+		} else {
+			writeRegionFile(t, dir, controlQueueFile, data)
+			old := controlClaimRename
+			t.Cleanup(func() { controlClaimRename = old })
+			controlClaimRename = func(string, string) error { return os.ErrPermission }
+		}
+		state := startRegionProvider(t, false)
+		if connect.IngressCountryCode() == "" || globalConnectionRecovery.Enabled() {
+			t.Fatalf("unsafe startup, damaged=%v", damaged)
+		}
+		if handleControlRequest(state, controlRequest{Cmd: "set", Key: connectionRegionKey, Value: " "}).OK || connect.IngressCountryCode() == "" {
+			t.Fatal("blank setting disabled protection")
+		}
+	}
+}

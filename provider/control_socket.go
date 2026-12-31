@@ -646,6 +646,9 @@ func validateControlValue(key, value string) error {
 			return fmt.Errorf("connection_recovery: must be on or off (got %q)", value)
 		}
 	case "connection_region":
+		if strings.TrimSpace(value) == "" {
+			return errors.New("connection_region: specify a country or off")
+		}
 		if _, err := connect.ParseIngressCountryCode(value); err != nil {
 			return err
 		}

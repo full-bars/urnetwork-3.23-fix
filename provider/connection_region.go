@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,58 +47,123 @@ func regionCode(value string) string {
 	return code
 }
 
-// queuedValueUnknown reports whether the queue in dir may hold a value of key
-// that cannot be read. A file the merge plans past holds no value.
-func queuedValueUnknown(state *controlState, dir string, key string) error {
-	snap := state.snapshotValues()
-	plan := planControlOverlay(dir, snap.claims)
+// A malformed claim cannot be applied, but it may still contain a
+// selection or withdrawal. Leave unrelated damaged batches alone. The newest
+// file that speaks for key decides, so a later valid op replaces an older
+// unreadable file and an older op does not hide a newer one.
+func queuedValueUnknown(snap controlValuesSnapshot, plan controlOverlayPlan, dir, key string) error {
 	var unknown error
+	var unknownSeq uint64
+	mark := func(err error, seq uint64) {
+		if unknown == nil || seq >= unknownSeq {
+			unknown = err
+			unknownSeq = seq
+		}
+	}
+	check := func(name string) {
+		data, err := readRegularControlFile(filepath.Join(dir, name))
+		if err != nil || bytes.Contains(data, []byte(key)) || bytes.Contains(data, []byte(`\u`)) {
+			// a name with no sequence has no order in the queue
+			seq, ok := claimedNameSeq(name)
+			if !ok {
+				seq = math.MaxUint64
+			}
+			mark(errors.New("cannot read claimed "+key), seq)
+		}
+	}
+	for _, skipped := range plan.Skipped {
+		check(filepath.Base(skipped.Path))
+	}
+	for _, name := range plan.Invalid {
+		check(name)
+	}
 	for _, batch := range plan.Batches {
 		if batch.Landed {
 			continue
+		}
+		seq := uint64(math.MaxUint64)
+		if batch.Claim != nil {
+			seq = batch.Claim.Seq
 		}
 		for i, op := range batch.Ops {
 			if op.Key != key || batch.Claim != nil && (controlSupersededSeen(snap.superseded, *batch.Claim, i) ||
 				controlKeySupersededSeen(snap.supersededKeys, *batch.Claim, op.Key)) {
 				continue
 			}
+			if unknown != nil && seq < unknownSeq {
+				continue
+			}
 			unknown = nil
 			if validateQueuedControlOp(op) != nil || op.Op == "set" && strings.TrimSpace(op.Value) == "" {
-				unknown = errors.New("a queued " + key + " value is not valid")
+				mark(errors.New("a queued "+key+" value is not valid"), seq)
 			}
 		}
 	}
-	if plan.StopErr != nil && !errors.Is(plan.StopErr, os.ErrNotExist) {
+	if plan.StopErr != nil && !(plan.StopPath == dir && errors.Is(plan.StopErr, os.ErrNotExist)) {
 		unknown = plan.StopErr
 	}
 	return unknown
 }
 
+// claimedNameSeq is the sequence a claimed-file name carries. A name that does
+// not parse has no place in the queue order.
+func claimedNameSeq(name string) (uint64, bool) {
+	rest, ok := strings.CutPrefix(name, controlClaimPrefix)
+	if !ok {
+		return 0, false
+	}
+	parts := strings.Split(rest, ".")
+	if len(parts) == 0 {
+		return 0, false
+	}
+	return leadingClaimSeq(parts[0])
+}
+
 // storedConnectionRegion is the region that the files in dir ask for. It
 // changes nothing. It is what a process follows that does not own the setting.
 func storedConnectionRegion(dir string) string {
-	code := unknownRegion
+	return readStoredRegion(dir, loadControlStateFrom)
+}
+
+// Writers rename the queue to a claim, replace the state and then remove
+// the claim. Retry if either endpoint moved across the read. Taking the
+// queue lock here would deadlock live effects that already hold it.
+func readStoredRegion(dir string, load func(string) (*controlState, error)) string {
 	if dir == "" {
-		return code
+		return unknownRegion
 	}
+	path := filepath.Join(dir, "provider_state.json")
+	queue := filepath.Join(dir, controlQueueFile)
 	for range 2 {
-		state, err := loadControlStateFrom(filepath.Join(dir, "provider_state.json"))
+		before, stateErr := os.Stat(path)
+		pending, queueErr := os.Stat(queue)
+		state, err := load(path)
 		if err != nil {
 			state = newControlState()
 			state.setWithValue(connectionRegionKey, unknownRegion, SourceDefault)
 		}
-		unknown := queuedValueUnknown(state, dir, connectionRegionKey)
-		replayPendingKeyFrom(state, connectionRegionKey, dir)
-		code = regionCode(connectionRegionValue(state))
-		if code == "" && unknown != nil {
-			code = unknownRegion
+		snap := state.snapshotValues()
+		plan := planControlOverlay(dir, snap.claims)
+		unknown := queuedValueUnknown(snap, plan, dir, connectionRegionKey)
+		overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
+		value, found := overlay[connectionRegionKey]
+		code := regionCode(value)
+		if code != "" {
+			return code
 		}
-		if code != unknownRegion {
-			break
+		if unknown != nil || found && strings.TrimSpace(value) == "" {
+			continue
 		}
-		// the owner of the files may be merging its queue, so read once more
+		unchanged := func(name string, old os.FileInfo, err error) bool {
+			now, statErr := os.Stat(name)
+			return errors.Is(err, os.ErrNotExist) && errors.Is(statErr, os.ErrNotExist) ||
+				err == nil && statErr == nil && os.SameFile(old, now)
+		}
+		if unchanged(queue, pending, queueErr) && unchanged(path, before, stateErr) {
+			return ""
+		}
 	}
-	return code
+	return unknownRegion
 }
 
 // connectionDoubt is what a start could not read. It is taken before the merge
@@ -110,9 +177,20 @@ type connectionDoubt struct {
 // which is newer, still replaces it.
 func readConnectionDoubt(state *controlState, loadErr error) connectionDoubt {
 	dir := mustStateDir()
+	snap := state.snapshotValues()
+	plan := planControlOverlay(dir, snap.claims)
 	doubt := connectionDoubt{
-		region:   queuedValueUnknown(state, dir, connectionRegionKey),
-		recovery: queuedValueUnknown(state, dir, connectionRecoveryKey),
+		region:   queuedValueUnknown(snap, plan, dir, connectionRegionKey),
+		recovery: queuedValueUnknown(snap, plan, dir, connectionRecoveryKey),
+	}
+	// A valid change can also fail to land (for example a failed
+	// queue rename). Check its restrictive effects after the drain.
+	overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
+	if regionCode(overlay[connectionRegionKey]) != "" {
+		doubt.region = errors.New("region did not land")
+	}
+	if connectionRecoveryValue(state) == "on" && !strings.EqualFold(strings.TrimSpace(overlay[connectionRecoveryKey]), "on") {
+		doubt.recovery = errors.New("withdrawal did not land")
 	}
 	if loadErr != nil {
 		if regionCode(connectionRegionValue(state)) == "" {
@@ -125,9 +203,8 @@ func readConnectionDoubt(state *controlState, loadErr error) connectionDoubt {
 }
 
 // settle keeps an unreadable queued value from turning into off, and an
-// unreadable queued withdrawal from leaving the permission on. owner is false in
-// a hot swap candidate before the takeover: the parent still writes the file.
-func (d connectionDoubt) settle(state *controlState, owner bool) {
+// unreadable queued withdrawal from leaving the permission on.
+func (d connectionDoubt) settle(state *controlState) {
 	changed := false
 	if d.region != nil && regionCode(connectionRegionValue(state)) == "" {
 		state.setWithValue(connectionRegionKey, unknownRegion, SourceDefault)
@@ -138,7 +215,7 @@ func (d connectionDoubt) settle(state *controlState, owner bool) {
 		tlog("⚠️ [control] connection_recovery: a queued change could not be read (%v), so it is off now.\n", d.recovery)
 		changed = true
 	}
-	if changed && owner {
+	if changed {
 		// the merge moved the queued value away, so the next start needs this
 		if err := state.persist(); err != nil {
 			tlog("[control] failed to persist the connection settings: %s\n", err)
