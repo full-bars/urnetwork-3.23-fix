@@ -855,10 +855,15 @@ func applyDnsSettings(stateDir string) error {
 	if backupErr != nil {
 		backupErr = fmt.Errorf("dns_backup setting could not be read, falling back to the default: %w", backupErr)
 	}
-	err := applyConnectionRegionSetting(stateDir)
-	if base, ok := operatorBaseStateDir(stateDir); ok && err == nil && connect.IngressCountryCode() == "" {
+	code, err := connectionRegionSetting(stateDir)
+	if base, ok := operatorBaseStateDir(stateDir); ok && err == nil && code == "" {
 		// the region of the base install covers its operators, as in the provider
-		err = applyConnectionRegionSetting(base)
+		code, err = connectionRegionSetting(base)
+	}
+	// Publish only the final choice. A child without a local region may
+	// still need encrypted DNS throughout the base lookup.
+	if err == nil {
+		err = connect.SetIngressCountryCode(code)
 	}
 	if err != nil {
 		connect.RequireEncryptedPlatformDNS()
@@ -870,15 +875,15 @@ func applyDnsSettings(stateDir string) error {
 	return errors.Join(backupErr, err)
 }
 
-func applyConnectionRegionSetting(stateDir string) error {
+func connectionRegionSetting(stateDir string) (string, error) {
 	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if found && strings.TrimSpace(value) == "" {
-		return errors.New("empty region")
+		return "", errors.New("empty region")
 	}
-	return connect.SetIngressCountryCode(value)
+	return connect.ParseIngressCountryCode(value)
 }
 
 // operatorBaseStateDir is the base install of an --all-operators child, whose
@@ -930,8 +935,20 @@ func checkConnectionClaims(p Provider) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err == nil && bytes.Contains(data, []byte("connection_region")) {
-			return errors.New("provider has an unfinished settings merge")
+		if err != nil {
+			continue
+		}
+		var ops []pendingOp
+		if json.Unmarshal(data, &ops) != nil {
+			if bytes.Contains(data, []byte("connection_region")) || bytes.Contains(data, []byte(`\u`)) {
+				return errors.New("provider has a damaged settings claim")
+			}
+			continue
+		}
+		for _, op := range ops {
+			if op.Key == "connection_region" {
+				return errors.New("provider has an unfinished settings merge")
+			}
 		}
 	}
 	return nil
@@ -956,14 +973,6 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		return "", "socket", false, nil
 	}
 
-	// During a stopped or interrupted merge only the provider can match
-	// claim receipts and superseded keys. Do not infer "off" from a missing
-	// fresh queue at that point.
-	if canonicalKey == "connection_region" {
-		if err := checkConnectionClaims(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", "", false, err
-		}
-	}
 	// Check pending_overrides.json
 	if data, err := readProviderFile(p, "pending_overrides.json", maxStateFileBytes); err == nil {
 		var ops []pendingOp
@@ -988,6 +997,16 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		return "", "", false, err
 	}
 
+	// Follow the writer's order (queue -> claim -> persisted state).
+	// Scanning claims first could miss a queue renamed just after the scan.
+	// During a stopped or interrupted merge only the provider can match
+	// claim receipts and superseded keys. Do not infer "off" from a missing
+	// fresh queue at that point.
+	if canonicalKey == "connection_region" {
+		if err := checkConnectionClaims(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", "", false, err
+		}
+	}
 	// Then the provider's own persisted record. A value set live is written to
 	// provider_state.json BEFORE the socket replies, so it is what the next
 	// start will use even while no provider runs to answer for it. Read only,

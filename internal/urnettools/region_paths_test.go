@@ -76,3 +76,24 @@ func TestRegionRecipients(t *testing.T) {
 		t.Error("missing disclosure")
 	}
 }
+
+func TestRegionToolsClaimKeys(t *testing.T) {
+	dir := t.TempDir()
+	p := Provider{StateDir: dir}
+	path := filepath.Join(dir, "pending_overrides.claimed.00000000000000000001.0123456789abcdef0123456789abcdef")
+	for _, tc := range []struct {
+		data      string
+		uncertain bool
+	}{
+		{`[{"key":"connection_\u0072egion","op":"set","value":"cn"}]`, true},
+		{`[{"key":"connection_\u0072egion"`, true},
+		{`[{"key":"node_name","op":"set","value":"connection_region"}]`, false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkConnectionClaims(p); (err != nil) != tc.uncertain {
+			t.Fatalf("%s: %v", tc.data, err)
+		}
+	}
+}
