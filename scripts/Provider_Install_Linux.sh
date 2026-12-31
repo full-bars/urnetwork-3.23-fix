@@ -2854,6 +2854,8 @@ openrc_teardown_service ()
     pr_info "Removing OpenRC service"
     if [ "$(id -u)" -eq 0 ]; then
         rc-service urnetwork stop 2>/dev/null || true
+        rc-service urnetwork zap 2>/dev/null || true
+        rm -f "$openrc_failed_dir/urnetwork" 2>/dev/null || true
         rc-update del urnetwork default 2>/dev/null || true
         rm -f "$openrc_initd_file" 2>/dev/null || pr_err "warning: could not remove %s" "$openrc_initd_file"
         rm -f "$openrc_periodic_dir/urnetwork-revive" "$openrc_cron_dir/urnetwork-revive" 2>/dev/null || true
@@ -2870,6 +2872,7 @@ openrc_teardown_service ()
     else
         pr_warn "Removing the system service needs root; run:"
         pr_info "    sudo rc-service urnetwork stop"
+        pr_info "    sudo rc-service urnetwork zap"
         pr_info "    sudo rc-update del urnetwork default"
         pr_info "    sudo rm -f %s" "$openrc_initd_file"
         pr_info "    sudo rm -f %s/urnetwork-revive %s/urnetwork-revive" "$openrc_periodic_dir" "$openrc_cron_dir"

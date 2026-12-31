@@ -877,6 +877,11 @@ func openrcCleanupService() {
 	if err := openrcRunFn(openrcServiceArgv("stop")...); err != nil {
 		fmt.Fprintf(os.Stderr, "uninstall: warning: rc-service %s stop: %v\n", openrcServiceName, err)
 	}
+	if openrcServiceGaveUp() {
+		if err := openrcRunFn(openrcServiceArgv("zap")...); err != nil {
+			fmt.Fprintf(os.Stderr, "uninstall: warning: rc-service %s zap: %v\n", openrcServiceName, err)
+		}
+	}
 	if err := openrcRunFn(openrcUpdateArgv("del")...); err != nil {
 		fmt.Fprintf(os.Stderr, "uninstall: warning: rc-update del %s: %v\n", openrcServiceName, err)
 	}

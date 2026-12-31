@@ -1612,6 +1612,29 @@ func TestOpenRCCleanupRemovesReviveJob(t *testing.T) {
 	}
 }
 
+// TestOpenRCCleanupZapsFailedService: uninstalling a service that gave up must
+// clear OpenRC's failed mark so a fresh reinstall is not started by cron before
+// the operator authenticates.
+func TestOpenRCCleanupZapsFailedService(t *testing.T) {
+	for _, gaveUp := range []bool{true, false} {
+		rig := newOpenRCTestRig(t, true, true)
+		if gaveUp {
+			writeOpenRCTestFile(t, openrcFailedMarkPath)
+		}
+		openrcCleanup()
+
+		var zapped bool
+		for _, argv := range rig.argv {
+			if strings.Join(argv, " ") == "rc-service urnetwork zap" {
+				zapped = true
+			}
+		}
+		if zapped != gaveUp {
+			t.Errorf("gaveUp=%v: zap called=%v, argv=%v", gaveUp, zapped, rig.argv)
+		}
+	}
+}
+
 // TestOpenRCStatusNamesTheHourlyRetry: a given-up service with the job
 // installed is retried, and the operator is told how to cancel that. Without
 // the job the warning must not promise a retry.

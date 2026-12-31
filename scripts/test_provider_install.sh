@@ -673,10 +673,12 @@ test_openrc_teardown_removes_the_revive_script() {
     mkdir -p "$RV/periodic/hourly" "$RV/cron.hourly"
     : > "$RV/periodic/hourly/urnetwork-revive"
     : > "$RV/cron.hourly/urnetwork-revive"
+    ln -s "$RV/init.d/urnetwork" "$RV/failed/urnetwork"
     PT_RV="$RV" bash -c '
         . "$URNET_LIB"
         openrc_periodic_dir="$PT_RV/periodic/hourly"
         openrc_cron_dir="$PT_RV/cron.hourly"
+        openrc_failed_dir="$PT_RV/failed"
         openrc_initd_file="$PT_RV/init.d/urnetwork"
         openrc_user_home() { echo "$PT_RV/home"; }
         id() { echo 0; }
@@ -685,6 +687,8 @@ test_openrc_teardown_removes_the_revive_script() {
         openrc_teardown_service
     ' > /dev/null 2>&1
     assert_eq "0" "$(find "$RV" -name urnetwork-revive | wc -l | tr -d ' ')" "uninstall removes the revive script"
+    assert_eq "1" "$(grep -c '^urnetwork zap$' "$RV/calls")" "uninstall zaps the service to clear any failed mark"
+    assert_eq "0" "$([ -L "$RV/failed/urnetwork" ] || [ -e "$RV/failed/urnetwork" ] && echo 1 || echo 0)" "uninstall removes a stale failed mark"
     rm -rf "$RV"
 }
 test_openrc_teardown_removes_the_revive_script
