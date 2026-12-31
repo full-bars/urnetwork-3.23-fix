@@ -4471,6 +4471,10 @@ func provide(opts docopt.Opts) {
 							// relaunch this proxy if the operator refreshes
 							// the proxy list.
 							deleteProxyCancelIfCurrent(&proxyCancelMu, proxyCancelMap, proxyCtx, proxySettings.Key())
+							// If the cap is holding another proxy back, let it
+							// take the slot this drop freed; otherwise leave the
+							// drop's pace alone (no immediate relaunch loop).
+							triggerReloadAfterDrop(proxySettings.Key())
 							return "", connect.Id{}, false, fmt.Errorf("proxy dropped after %s of continuous failure — %s", formatDuration(dropAge), cause)
 						}
 						// The 24h daily gate only applies after the first 3
@@ -5219,6 +5223,12 @@ func provide(opts docopt.Opts) {
 	}
 	globalProxyEarningsStore.adoptLegacy(allProxySettings)
 
+	// Load persisted slow-retry state before the trim cap ranks the startup
+	// pool, so a previously dropped proxy is held below every other proxy.
+	// A restart must not reset the 14-day drop clock either.
+	globalProxySlowRetryState = LoadProxySlowRetryState()
+	globalProxySlowRetryState.adoptLegacy(allProxySettings)
+
 	// Prioritize proxies by warmth (cached client JWTs) and source provenance.
 	// Hot proxies with valid unexpired JWTs dial with a tight 25ms stagger,
 	// renewable proxies at 50ms, and cold proxies at 150ms (or 500ms for URL).
@@ -5376,11 +5386,6 @@ func provide(opts docopt.Opts) {
 	// via deferred cleanup.
 	_, closeDohCache := initPersistentDohCache(ctx)
 	defer closeDohCache()
-
-	// Load persisted slow-retry state so that a restart does not reset
-	// the 14-day drop clock for proxies that were already failing.
-	globalProxySlowRetryState = LoadProxySlowRetryState()
-	globalProxySlowRetryState.adoptLegacy(allProxySettings)
 
 	// Publish the denominator for systemd STATUS= now that the proxy list is
 	// final (post prune/rebuild above).
