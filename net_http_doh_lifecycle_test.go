@@ -43,9 +43,7 @@ func TestDohLookupLeavesNothingOnTheCacheLifetime(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for range 3 {
-		var addrs []netip.Addr
-		addrs, _ = cache.resolve(ctx, NewDohKey("A", "example.com"), time.Now(), false)
-		_ = addrs
+		cache.resolve(ctx, NewDohKey("A", "example.com"), time.Now(), false)
 	}
 
 	lifetime.lock.Lock()
