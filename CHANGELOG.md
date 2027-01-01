@@ -3,7 +3,7 @@
 ## [Unreleased]
 ### Provider traffic
 
-- **A stalled client no longer breaks a download.** When the send queue of a client refused a TCP packet for the whole 30 second write timeout, for example on a slow or interrupted connection, the provider dropped it and the download on that connection stopped for good. The provider now sends that packet again until the send queue takes it or the connection ends.
+- **A stalled client no longer breaks a download.** When the send queue of a client refused a TCP packet for the whole 30 second write timeout, for example on a slow or interrupted connection, the provider dropped it and the download on that connection stopped for good. The provider now sends that packet again until the send queue takes it or the connection ends. A connection that the provider closes for being idle no longer sends a reset.
 - **A refused return packet gives its buffer back.** When the send queue of a client refuses a return packet, for example because the client left or the queue stayed full, the provider now releases the pooled buffers of that packet.
 
 ### API requests

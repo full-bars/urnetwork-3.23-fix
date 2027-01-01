@@ -2994,6 +2994,11 @@ func (self *TcpSequence) Run() {
 
 	synAckPacket := packet
 
+	// Set before the upload side cancels the flow (the source's FIN, or a failed
+	// or timed out write to the origin). The source is then still owed what is
+	// queued and the reset. A flow ended from outside owes it nothing.
+	var closeOwed atomic.Bool
+
 	/*
 		if v, ok := socket.(*net.TCPConn); ok {
 			if err := v.SetWriteBuffer(int(self.windowSize)); err != nil {
@@ -3050,6 +3055,12 @@ func (self *TcpSequence) Run() {
 				default:
 					return
 				}
+			}
+		}()
+		// runs before the drain and the cancel above
+		defer func() {
+			if self.ctx.Err() == nil {
+				closeOwed.Store(true)
 			}
 		}()
 
@@ -3132,6 +3143,25 @@ func (self *TcpSequence) Run() {
 		defer self.cancel()
 		queued := readPackets.head()
 
+		// What an owed close still holds gets one attempt a packet, and after a
+		// write timeout in all the rest is dropped: a source that takes nothing
+		// must not keep the flow's buffers for a timeout each.
+		var owedEndTime time.Time
+		sendQueued := func(packet []byte) {
+			if self.ctx.Err() == nil || !closeOwed.Load() {
+				// drops the packet once the flow is canceled
+				receiveRetained(packet)
+				return
+			}
+			if owedEndTime.IsZero() {
+				owedEndTime = time.Now().Add(self.tcpBufferSettings.WriteTimeout)
+			} else if !time.Now().Before(owedEndTime) {
+				MessagePoolReturn(packet)
+				return
+			}
+			receive(packet)
+		}
+
 		defer func() {
 			for {
 				select {
@@ -3142,7 +3172,7 @@ func (self *TcpSequence) Run() {
 						}
 						return
 					}
-					receiveRetained(packet)
+					sendQueued(packet)
 				}
 			}
 		}()
@@ -3158,7 +3188,7 @@ func (self *TcpSequence) Run() {
 					}
 					return
 				}
-				receiveRetained(packet)
+				sendQueued(packet)
 			}
 		}
 	}, self.cancel)
@@ -3166,11 +3196,10 @@ func (self *TcpSequence) Run() {
 	go HandleError(func() {
 		fin := false
 		defer func() {
-			// After a fin the sender cancels, once it has delivered what is
-			// queued. Canceling here would give a refused packet no retry.
-			if !fin {
-				self.cancel()
-
+			// The sender cancels, once it has delivered what is queued.
+			// Canceling here would give a refused packet no retry. A flow that
+			// was canceled from outside gets no new reset.
+			if !fin && (self.ctx.Err() == nil || closeOwed.Load()) {
 				var packet []byte
 				var err error
 				func() {
@@ -3183,7 +3212,6 @@ func (self *TcpSequence) Run() {
 					if !readPackets.offer(packet) {
 						readPackets.in() <- packet
 					}
-					fin = true
 				}
 			}
 
@@ -4168,10 +4196,11 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 }
 
 // retryReturnSend offers a refused return again until the send queue takes it,
-// or retryCtx, the client or the provider ends. A nil retryCtx is one attempt:
-// that caller serves other flows too, or can send the packet again. retryCtx is
-// not given to the send itself, because a send canceled that way takes down the
-// send sequence that every flow of the client shares.
+// or retryCtx, the client or the provider ends. Nothing is sent once one of them
+// has ended. A nil retryCtx is one attempt: that caller serves other flows too,
+// or can send the packet again. retryCtx is not given to the send itself,
+// because a send canceled that way takes down the send sequence that every flow
+// of the client shares.
 func (self *RemoteUserNatProvider) retryReturnSend(retryCtx context.Context, send func() bool) bool {
 	retryTimeout := self.settings.ReturnSendRetryTimeout
 	if retryTimeout <= 0 {
@@ -4182,11 +4211,18 @@ func (self *RemoteUserNatProvider) retryReturnSend(retryCtx context.Context, sen
 		closed = self.returnCtx.Done()
 	}
 	for {
+		// Checked before every attempt: the floor has passed after a blocked
+		// one, so the select below may pick it over an ended owner.
+		if retryCtx != nil && retryCtx.Err() != nil ||
+			self.returnCtx != nil && self.returnCtx.Err() != nil ||
+			self.client.Ctx().Err() != nil {
+			return false
+		}
 		retry := time.After(retryTimeout)
 		if send() {
 			return true
 		}
-		if retryCtx == nil || retryCtx.Err() != nil || self.client.Ctx().Err() != nil {
+		if retryCtx == nil {
 			return false
 		}
 		select {

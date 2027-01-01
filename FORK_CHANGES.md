@@ -5433,7 +5433,10 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Behavior**:
 - Data, FIN, SYN+ACK and pure ACK packets from a flow's own goroutines are offered again until the send queue takes them, or the flow, client or provider ends. `ReturnSendRetryTimeout` (10 ms) is the pacing floor.
-- After the origin closes, the flow is canceled only when its queued packets are sent.
+- After the origin closes or fails, the flow is canceled only when its queued packets are sent.
+- A canceled flow (idle timeout, client reset, dead client sweeper, closed nat) drops what is queued and sends no reset, as upstream does.
+- When the upload side ends the flow (client FIN, or a failed or timed out write to the origin), the client still gets the queued packets and the reset, one attempt each. The rest is dropped after `TcpBufferSettings.WriteTimeout`.
+- After `RemoteUserNatProvider.Close`, nothing more is sent.
 - A dead client is still released: the flow's idle timeout and the dead client sweeper cancel the flow.
 - UDP and ICMP returns, and `RemoteUserNatProvider.Receive`, make one attempt.
 
