@@ -186,6 +186,11 @@ type DohSettings struct {
 	// don't re-resolve (a full fan-out) on nearly every query. 0 disables the floor.
 	MinCacheTtl     time.Duration
 	CacheMaxEntries int
+	// The last part of a cached address answer's lifetime, as a fraction of
+	// it, in which a lookup the answer serves also has the name resolved again
+	// in the background (see net_http_doh_refresh.go). 0, the default, never
+	// does, and the first lookup after the lifetime waits for the resolution.
+	RefreshAheadFraction float64
 	// Proxy H3 requires a fresh answer or a still-valid cached answer.
 	disableStaleAnswers bool
 	// fixedServers keeps the owner's named servers out of these settings.
@@ -558,6 +563,9 @@ type DohCache struct {
 	// stateLock.
 	pruneTimer     *releasableTimer
 	pruneTimerTime time.Time
+	// set while a resolution ahead of an answer's end runs, one at a time
+	// (net_http_doh_refresh.go). Guarded by stateLock.
+	refreshing bool
 
 	// stats ranks DoH servers by recent success so the fan-out order favors fast/recently
 	// healthy servers; shared by the remote + local clients (one DohCache view).
@@ -696,9 +704,14 @@ func (self *dohServerLists) bootstrapPlainDnsServers(settings *DohSettings, netw
 // dohFlight is one in-flight resolution shared by every caller waiting on the same query. the
 // leader resolves, sets addrs/authoritative, then closes done to release the waiters.
 type dohFlight struct {
-	done          chan struct{}
-	addrs         []netip.Addr
+	done  chan struct{}
+	addrs []netip.Addr
+	// the ones of addrs a dial tries first (DohResult.firstAddrs)
+	kept          []netip.Addr
 	authoritative bool
+	// set by a resolution ahead of an answer's end that brought no address: a
+	// lookup that joined it resolves for itself
+	retry bool
 }
 
 func dnsResolverAddrs(settings *DohSettings, remote bool, network string) []string {
@@ -1237,13 +1250,30 @@ func (self *DohCache) Query(ctx context.Context, recordType string, domain strin
 // authoritative "no address". Concurrent identical queries are coalesced onto one resolution
 // (single-flight), and concurrent resolutions are bounded (MaxConcurrentResolutions).
 func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain string) ([]netip.Addr, bool) {
+	answer := self.lookup(ctx, recordType, domain)
+	return answer.addrs, answer.authoritative
+}
+
+// One lookup's answer. kept are the addresses a dial tries before the others,
+// none without a resolution ahead of an answer's end.
+type dohLookupAnswer struct {
+	addrs         []netip.Addr
+	kept          []netip.Addr
+	authoritative bool
+}
+
+// lookup is QueryResult for a caller that dials the answer.
+func (self *DohCache) lookup(ctx context.Context, recordType string, domain string) dohLookupAnswer {
 	q := NewDohKey(recordType, domain)
 	now := time.Now()
 
 	var fl *dohFlight
 	var leader bool
 	var hit bool
-	var hitAddrs []netip.Addr
+	var hitAnswer dohLookupAnswer
+	var refresh *dohFlight
+	var refreshEnd time.Time
+	var refreshStalePublic bool
 	// the expired answer this lookup read, kept so a later eviction cannot
 	// change the fallback or whether a private last-resort answer wins
 	var staleAddrs []netip.Addr
@@ -1255,7 +1285,15 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 		if r := self.queryResultExpiration[q]; r != nil {
 			if r.Valid(now, self.settings.MissExpiration) {
 				hit = true
-				hitAddrs = r.Addrs()
+				hitAnswer = dohLookupAnswer{addrs: r.Addrs(), kept: r.firstAddrs(), authoritative: true}
+				refresh = self.takeRefreshLocked(q, r, now)
+				if refresh != nil {
+					refreshEnd = r.addrEnd()
+					// a private last resort takes no public address away
+					refreshStalePublic = slices.ContainsFunc(hitAnswer.addrs, func(addr netip.Addr) bool {
+						return !addr.Unmap().IsPrivate()
+					})
+				}
 				return
 			}
 			// expired but still within the serve-stale window: keep it so a
@@ -1283,15 +1321,21 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 		}
 	}()
 	if hit {
-		return hitAddrs, true
+		if refresh != nil {
+			self.refresh(q, refresh, refreshEnd, refreshStalePublic)
+		}
+		return hitAnswer
 	}
 
 	if !leader {
 		select {
 		case <-fl.done:
-			return fl.addrs, fl.authoritative
+			if fl.retry && ctx.Err() == nil {
+				return self.lookup(ctx, recordType, domain)
+			}
+			return dohLookupAnswer{addrs: fl.addrs, kept: fl.kept, authoritative: fl.authoritative}
 		case <-ctx.Done():
-			return nil, false
+			return dohLookupAnswer{}
 		}
 	}
 
@@ -1308,9 +1352,9 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 	case self.resolveSem <- struct{}{}:
 		defer func() { <-self.resolveSem }()
 	case <-ctx.Done():
-		return nil, false
+		return dohLookupAnswer{}
 	}
-	fl.addrs, fl.authoritative = self.resolve(ctx, q, now, stalePublic)
+	fl.addrs, fl.kept, fl.authoritative = self.resolve(ctx, q, now, stalePublic)
 	// serve-stale (RFC 8767): a live resolution that failed entirely (no
 	// addresses and not authoritative) should still serve a recently-expired
 	// cached record this lookup read, so client traffic keeps flowing through
@@ -1322,14 +1366,14 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 		fl.authoritative = false
 		self.staleServeCount.Add(1)
 	}
-	return fl.addrs, fl.authoritative
+	return dohLookupAnswer{addrs: fl.addrs, kept: fl.kept, authoritative: fl.authoritative}
 }
 
 // resolve runs the resolver chain (remote DoH -> local DoH -> remote DNS -> local DNS) for one
 // query, caches an authoritative result, and returns the addresses plus whether the answer was
 // authoritative. it is not single-flighted itself; QueryResult coalesces concurrent callers.
 // stalePublic is whether this lookup retained a stale public answer.
-func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stalePublic bool) ([]netip.Addr, bool) {
+func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stalePublic bool) (addrs []netip.Addr, kept []netip.Addr, authoritative bool) {
 	// derive the DoH query context from the caller ctx AND the cache lifecycle,
 	// so a Close() aborts in-flight queries promptly (P3-3). context.AfterFunc
 	// cancels the query when lifecycleCtx ends; the caller's ctx still bounds
@@ -1572,7 +1616,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 		}
 	}
 
-	authoritative := 0 < len(addrExpirations) || cacheMiss
+	authoritative = 0 < len(addrExpirations) || cacheMiss
 	if ctx.Err() == nil && authoritative {
 		r := &DohResult{
 			Time:            now,
@@ -1588,6 +1632,15 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 
+			if previous := self.queryResultExpiration[q]; previous != nil && previous.refreshTaken {
+				if r.Miss && previous.Valid(time.Now(), self.settings.MissExpiration) {
+					// a resolution ahead of the end (net_http_doh_refresh.go)
+					// takes no address that is still good
+					return
+				}
+				r.follow(previous)
+				kept = r.firstAddrs()
+			}
 			self.storeLocked(q, r, now)
 		}()
 	}
@@ -1595,7 +1648,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 	return (&DohResult{
 		Time:            now,
 		AddrExpirations: addrExpirations,
-	}).Addrs(), authoritative
+	}).Addrs(), kept, authoritative
 }
 
 func DohQueryWithDefaults(ctx context.Context, recordType string, domains ...string) map[netip.Addr]int {
@@ -2754,6 +2807,17 @@ type DohResult struct {
 	// at all. Serve-stale does not extend it. Only answers from a fallback, a
 	// backup DoH server or the bootstrap plain dns, carry one.
 	HardExpiration time.Time
+
+	// Set once a resolution ahead of the end was claimed for this answer
+	// (DohCache.takeRefreshLocked), or gets none (follow). Guarded by the
+	// cache's stateLock, as failed is.
+	refreshTaken bool
+	// the addresses dials of the name used before this answer, which a dial
+	// tries before the others (firstAddrs). Set before the answer is cached.
+	kept []netip.Addr
+	// the addresses whose last connect failed, or did not finish before one
+	// that began later (DohCache.dialed)
+	failed []netip.Addr
 }
 
 // Valid reports whether the result can still be served at now: a result
