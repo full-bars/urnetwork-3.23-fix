@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -63,5 +65,80 @@ func TestSmartDialerProbeSkipsAltDialers(t *testing.T) {
 	})
 	if probed != 0 {
 		t.Fatalf("probed %d dialers", probed)
+	}
+}
+
+// With platform_auth refusing, the alt dialers are left out of the race for a
+// checked host, so a request that has one attempt spends it on a route that
+// can answer.
+func TestPlatformAuthRefusingStrategySpendsNoAttemptOnAlt(t *testing.T) {
+	policy := newPlatformAuthTestPolicy(t, platformAuthTestKey(t, 0x01), nil)
+	policy.SetMode(PlatformAuthModeEnforce)
+	policy.hostServices = map[string]string{platformAuthTestApiHost: "api"}
+	altSent := 0
+	alt := testRoundTripDialer("alt h3", 10, testRoundTripper(func(*http.Request) (*http.Response, error) {
+		altSent += 1
+		return nil, errors.New("synthetic alt failure")
+	}))
+	alt.altRoute = true
+	settings := DefaultClientStrategySettings()
+	settings.PlatformAuthPolicy = policy
+	clientStrategy := testStrategyWithDialers(t, settings, alt,
+		testRoundTripDialer("normal", 25, testRoundTripper(testEcho)),
+	)
+	url := "https://" + platformAuthTestApiHost + "/x"
+	for name, send := range map[string]func(*http.Request) (*httpResult, error){
+		"single attempt": func(request *http.Request) (*httpResult, error) {
+			return clientStrategy.HttpSerial(request.WithContext(WithSinglePostAttempt(request.Context())), nil)
+		},
+		"parallel": clientStrategy.HttpParallel,
+	} {
+		result, err := send(testPostTo(t, t.Context(), url, "token"))
+		if err != nil || string(result.bodyBytes) != "token" {
+			t.Fatalf("%s: %v %+v", name, err, result)
+		}
+	}
+	if altSent != 0 || alt.errorCount != 0 {
+		t.Fatalf("alt was tried %d times, errors %d", altSent, alt.errorCount)
+	}
+	// a host that is not checked still has the route: its one attempt goes to
+	// alt, the better dialer here
+	request := testPostTo(t, WithSinglePostAttempt(t.Context()), "https://api.space.example/x", "token")
+	if _, err := clientStrategy.HttpSerial(request, nil); err == nil {
+		t.Fatal("the unchecked host skipped alt")
+	}
+	if altSent != 1 {
+		t.Fatalf("alt tries = %d", altSent)
+	}
+}
+
+// A switch to refusing can fall between the choice of dialers and the dial.
+// The refusal is then no failure of the route.
+func TestPlatformAuthRefusalOfTheAltRouteIsNotARouteError(t *testing.T) {
+	alt := testRoundTripDialer("alt h3", 10, nil)
+	alt.altRoute = true
+	refusal := fmt.Errorf("get: %w: not checked", ErrPlatformAuthRefused)
+	if alt.Update(t.Context(), refusal, time.Second) || alt.errorCount != 0 {
+		t.Fatalf("the refusal counted against the dialer: %d", alt.errorCount)
+	}
+	stats := &apiRouteStats{}
+	stats.record(t.Context(), alt, false, refusal, time.Second, 1, 0)
+	if rows := stats.snapshot(); len(rows) != 0 {
+		t.Fatalf("the refusal counted against the route: %+v", rows)
+	}
+	// any other dialer's refusal is its check failing, and counts
+	direct := testRoundTripDialer("normal", 25, nil)
+	if !direct.Update(t.Context(), refusal, time.Second) || direct.errorCount != 1 {
+		t.Fatal("a failed check did not count")
+	}
+}
+
+// An alt client follows a redirect under the api's rule.
+func TestAltHttpClientKeepsTheRedirectPolicy(t *testing.T) {
+	settings := DefaultClientStrategySettings()
+	client := newAltHttpClient(&ClientStrategy{ctx: t.Context(), settings: settings}, settings, false)
+	defer client.CloseIdleConnections()
+	if client.CheckRedirect == nil {
+		t.Fatal("no redirect policy")
 	}
 }

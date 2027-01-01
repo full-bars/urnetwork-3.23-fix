@@ -1223,7 +1223,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 		// make blockSize-p go negative and cause a slice bounds panic.
 		blockSize := self.probes.blockSize(self.settings.ParallelBlockSize)
 
-		dialerWeights := self.dialerWeights()
+		dialerWeights := self.dialerWeightsFor(handleCtx)
 		if !apiRequest {
 			for dialer := range dialerWeights {
 				if dialer.fromDirectory || dialer.httpClientFactory != nil {
@@ -1553,7 +1553,7 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 
 		self.collapseExtenderDialers()
 
-		dialerWeights := self.dialerWeights()
+		dialerWeights := self.dialerWeightsFor(handleCtx)
 
 		serialDialers := []*clientDialer{}
 
@@ -1721,6 +1721,35 @@ func (self *ClientStrategy) recordApiRoute(ctx context.Context, dialer *clientDi
 	globalApiRouteStats.record(ctx, dialer, proxied, result.err, duration, request.ContentLength, len(result.bodyBytes))
 }
 
+// The api host of the request a race is for, so that the choice of dialers can
+// depend on it.
+type apiHostKey struct{}
+
+func withApiHost(request *http.Request) context.Context {
+	return context.WithValue(request.Context(), apiHostKey{}, request.URL.Hostname())
+}
+
+// The dialers a round chooses from: dialerWeights without the alt routes when
+// the client refuses the request's host unchecked, so that no attempt is spent
+// on a dial that can only be refused.
+func (self *ClientStrategy) dialerWeightsFor(ctx context.Context) map[*clientDialer]float32 {
+	weights := self.dialerWeights()
+	if host, ok := ctx.Value(apiHostKey{}).(string); ok && self.PlatformAuthPolicy().Refuses(host) {
+		for dialer := range weights {
+			if dialer.altRoute {
+				delete(weights, dialer)
+			}
+		}
+	}
+	return weights
+}
+
+// A refusal of an alt route says this client does not use it, not that the
+// route failed.
+func (self *clientDialer) refusedUnchecked(err error) bool {
+	return self.altRoute && errors.Is(err, ErrPlatformAuthRefused)
+}
+
 // httpClientForDialer applies a pending path change before selecting a pool.
 func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Client {
 	self.mutex.Lock()
@@ -1782,7 +1811,7 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 		return result
 	}
 
-	result, evalErr := self.parallelEvalErr(request.Context(), eval, false)
+	result, evalErr := self.parallelEvalErr(withApiHost(request), eval, false)
 	logical.finish(result)
 	if result == nil {
 		self.noteBackendRequest(request.Context().Err(), nil, evalErr)
@@ -1934,7 +1963,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		return result
 	}
 
-	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)
+	result := self.serialEvalWithTimeout(withApiHost(request), eval, helloEval, requestTimeout)
 	logical.finish(result)
 	if result == nil {
 		lastErrMutex.Lock()
@@ -2234,6 +2263,9 @@ type clientDialer struct {
 	// dialers use it for an http3 round tripper (L4). A dialer that carries
 	// one has no dialTlsContext, so it is api only.
 	httpClientFactory func() *http.Client
+	// altRoute marks the alt dialers. They run no platform-auth check, so a
+	// client that refuses unchecked hosts leaves them out.
+	altRoute bool
 
 	dialTlsContext DialTlsContextFunction
 	// httpDialTlsContext serves the api client, which can negotiate h2.
@@ -2584,6 +2616,9 @@ func (self *dialTiming) sample() (bool, time.Duration) {
 // smart dialer's connect-only measurement has its own fold, observeConnect,
 // called only for genuine connection establishments.
 func (self *clientDialer) Update(handleCtx context.Context, err error, duration time.Duration) bool {
+	if self.refusedUnchecked(err) {
+		return false
+	}
 	if err != nil && handleCtx.Err() == nil {
 		// A local refusal of a plain dial never left this host and a full
 		// carrier memory budget admits nothing, so neither says anything about

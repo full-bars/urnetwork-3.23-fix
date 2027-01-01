@@ -476,7 +476,7 @@ A route is the kind of dial that carried a request to the platform API. The labe
 | `urnet_api_route_payload_bytes_total` | counter | `route`, `egress`, `dir` | Body bytes of answered requests. Headers, handshakes and failed attempts are not counted |
 | `urnet_api_route_latency_seconds` | histogram | `route`, `egress` | Time from the start of an attempt to the end of its answer. Only answered attempts count |
 
-With `platform_auth on`, the `alt_h3` and `alt_whodis` attempts are refused and count as `error`. One request can be tried on more than one route, so the attempts are more than the requests. A route that loses most races shows a latency of only the races it won. The platform carriers (H1, H3 and the DNS carriers) are counted by `urnet_transport_*`, not here.
+With `platform_auth on`, a checked host is never tried on `alt_h3` or `alt_whodis`. One request can be tried on more than one route, so the attempts are more than the requests. A route that loses most races shows a latency of only the races it won. The platform carriers (H1, H3 and the DNS carriers) are counted by `urnet_transport_*`, not here.
 
 ```
 sum by (route) (rate(urnet_api_route_requests_total{outcome="ok"}[15m]))

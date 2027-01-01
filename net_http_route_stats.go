@@ -91,6 +91,9 @@ func (self *apiRouteStats) record(
 	txByteCount int64,
 	rxByteCount int,
 ) {
+	if dialer.refusedUnchecked(err) {
+		return
+	}
 	egress := 0
 	if proxied {
 		egress = 1
