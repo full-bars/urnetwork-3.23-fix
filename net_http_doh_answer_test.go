@@ -475,6 +475,86 @@ func TestDohJsonTakesOnlyTheAskedRecords(t *testing.T) {
 	}
 }
 
+// The raw forwarder takes no truncated answer without a record of the asked
+// type: it waits for the server that has one.
+func TestDohForwardTakesNoTruncatedAnswerForNone(t *testing.T) {
+	for _, body := range testDohTruncatedAnswers() {
+		t.Run(body.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				cache := testDohAnswerCache(t, body, release)
+				defer cache.Close()
+				done := make(chan []byte, 1)
+				go func() {
+					response, _ := cache.Forward(context.Background(), dnsmessage.TypeA, "page.example")
+					done <- response
+				}()
+				synctest.Wait()
+				close(release)
+				var message dnsmessage.Message
+				if err := message.Unpack(<-done); err != nil {
+					t.Fatalf("forwarded no message: %v", err)
+				}
+				if len(message.Questions) != 1 || message.Questions[0].Name.String() != "page.example." || len(message.Answers) != 1 {
+					t.Errorf("forwarded %v", message)
+				}
+			})
+		})
+	}
+}
+
+// One server's truncated NOERROR is usable only when it holds a complete
+// record of the asked type; a whole NOERROR with no record is usable still.
+func TestDohQueryWireRawTruncatedAnswerNeedsARecord(t *testing.T) {
+	cases := []struct {
+		name   string
+		make   func(t *testing.T, query []byte, right []byte) []byte
+		usable bool
+	}{
+		{"no record", func(t *testing.T, query []byte, _ []byte) []byte {
+			return testDohTruncated(testDohReply(t, query, dnsmessage.RCodeSuccess))
+		}, false},
+		{"a record that is not there", func(t *testing.T, query []byte, _ []byte) []byte {
+			body := testDohTruncated(testDohReply(t, query, dnsmessage.RCodeSuccess))
+			binary.BigEndian.PutUint16(body[6:8], 1)
+			return body
+		}, false},
+		{"a record cut short", func(_ *testing.T, _ []byte, right []byte) []byte {
+			return testDohTruncated(right[:len(right)-2])
+		}, false},
+		{"truncated with a record", func(_ *testing.T, _ []byte, right []byte) []byte {
+			return testDohTruncated(right)
+		}, true},
+		{"no data", func(t *testing.T, query []byte, _ []byte) []byte {
+			return testDohReply(t, query, dnsmessage.RCodeSuccess)
+		}, true},
+		{"no name", func(t *testing.T, query []byte, _ []byte) []byte {
+			return testDohReply(t, query, dnsmessage.RCodeNameError)
+		}, true},
+		{"no name, truncated", func(t *testing.T, query []byte, _ []byte) []byte {
+			return testDohTruncated(testDohReply(t, query, dnsmessage.RCodeNameError))
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cache := NewDohCache(testDohAnswerSettings(DohFormatWire, testDohAnswerFirstUrl))
+			defer cache.Close()
+			cache.httpClient.Transport = testDohRoundTripper(func(request *http.Request) (*http.Response, error) {
+				query := testDohRequestWire(t, request)
+				right := testDohReply(t, query, dnsmessage.RCodeSuccess, testDohAnswerAddr)
+				return testDohBodyResponse(request, c.make(t, query, right)), nil
+			})
+			answer, usable, responded := dohQueryWireRaw(t.Context(), cache.httpClient, testDohAnswerFirstUrl, dnsmessage.TypeA, "page.example")
+			if !responded {
+				t.Error("the server did not respond")
+			}
+			if usable != c.usable || (answer != nil) != c.usable {
+				t.Errorf("usable = %t, answer %d bytes, want usable %t", usable, len(answer), c.usable)
+			}
+		})
+	}
+}
+
 // Alone, such a body does not say that the name has no address unless it is a
 // whole answer to the question.
 func TestDohJsonWrongRecordsAloneAreNoAddress(t *testing.T) {

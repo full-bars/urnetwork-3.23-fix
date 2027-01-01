@@ -1090,6 +1090,31 @@ func dohWireHasAnswer(response []byte, qType dnsmessage.Type) bool {
 	}
 }
 
+// dohWireHasCompleteAnswer reports a response that holds a complete record of
+// qType in its answer section.
+func dohWireHasCompleteAnswer(response []byte, qType dnsmessage.Type) bool {
+	var parser dnsmessage.Parser
+	if _, err := parser.Start(response); err != nil {
+		return false
+	}
+	if err := parser.SkipAllQuestions(); err != nil {
+		return false
+	}
+	for {
+		answer, err := parser.AnswerHeader()
+		if err != nil {
+			return false
+		}
+		complete := parser.SkipAnswer() == nil
+		if answer.Type == qType || qType == dnsmessage.TypeALL {
+			return complete
+		}
+		if !complete {
+			return false
+		}
+	}
+}
+
 // forwardRaw races one path's servers for a raw response. The first usable
 // answer wins and cancels the losers, so a dead server does not burn the whole
 // request timeout after a winner is known. exhausted reports that every server
@@ -2719,7 +2744,12 @@ func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string
 		return nil, false, false
 	}
 	switch header.RCode {
-	case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
+	case dnsmessage.RCodeSuccess:
+		if header.Truncated && !dohWireHasCompleteAnswer(data, qType) {
+			return nil, false, true
+		}
+		return data, true, true
+	case dnsmessage.RCodeNameError:
 		return data, true, true
 	default:
 		return nil, false, true
