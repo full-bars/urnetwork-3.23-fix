@@ -144,7 +144,22 @@ func pinnedDialNetwork(network string, ipFamily int) (string, error) {
 	default:
 		return network, nil
 	}
-	return "", fmt.Errorf("network %s contradicts the ipv%d pin", network, ipFamily)
+	return "", pinnedFamilyRefusal(fmt.Sprintf("network %s contradicts the ipv%d pin", network, ipFamily))
+}
+
+// pinnedFamilyRefusal is a dial the local family pin refused before it
+// reached the network.
+type pinnedFamilyRefusal string
+
+func (self pinnedFamilyRefusal) Error() string {
+	return string(self)
+}
+
+// isPinnedFamilyRefusal reports whether err came from the local family pin
+// rather than from a dial.
+func isPinnedFamilyRefusal(err error) bool {
+	var refusal pinnedFamilyRefusal
+	return errors.As(err, &refusal)
 }
 
 // pinnedFamilyPolicyConflict reports whether the developer's control family
@@ -310,10 +325,10 @@ func pinnedDialContext(ipFamily int, inner DialContextFunction) DialContextFunct
 			return nil, err
 		}
 		if pinnedFamilyPolicyConflict(ipFamily) {
-			return nil, fmt.Errorf("ipv%d is disabled by the control family policy", ipFamily)
+			return nil, pinnedFamilyRefusal(fmt.Sprintf("ipv%d is disabled by the control family policy", ipFamily))
 		}
 		if literalFamily := ipLiteralFamily(addr); literalFamily != 0 && literalFamily != ipFamily {
-			return nil, fmt.Errorf("dial %s %s: address is not ipv%d", network, addr, ipFamily)
+			return nil, pinnedFamilyRefusal(fmt.Sprintf("dial %s %s: address is not ipv%d", network, addr, ipFamily))
 		}
 		return inner(ctx, network, addr)
 	}

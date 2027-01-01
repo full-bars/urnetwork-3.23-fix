@@ -89,7 +89,11 @@ func (self *ConnectSettings) dialPreferred(
 		if err == nil {
 			err = errPreferredDialNoConnection
 		}
-		self.DialPreference.PreferredDialEnded(host, preferredAddr, err)
+		// a refusal by the local family pin never reached the network and
+		// says nothing of the preferred address
+		if !isPinnedFamilyRefusal(err) {
+			self.DialPreference.PreferredDialEnded(host, preferredAddr, err)
+		}
 	}
 	return nil
 }
