@@ -1,9 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+
 ### API requests
 
 - **A retried request sends its whole body.** When the provider tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
+
 ### A second route to the platform api
 
 - **Api requests can go through the alt service.** Beside its other routes, the provider now tries two more: HTTP/3 on UDP 443 (`alt h3`) and the same carried in DNS packets on UDP 53 and 4053 (`alt whodis`). Both go to the space's `alt.` host and keep the api's host name for the certificate. Until a route through `alt.` has worked once, it waits for the other routes: it starts after 3 seconds without an answer, or at once when they have failed. The DNS route always waits in this way. This can help where TCP 443 is blocked or reset. The alt service was not tested from a live network for this release.
@@ -12,10 +14,17 @@
 - **With `platform_auth on`, checked hosts do not use the alt routes**, because those routes cannot run the server check.
 - **Route counts.** `/metrics` adds `urnet_api_route_requests_total`, `urnet_api_route_payload_bytes_total` and `urnet_api_route_latency_seconds`, by route and by direct or proxy. The health log adds a `[health][api]` line, and `urnet-tools status` lists the routes and names the fastest.
 
+### DNS lookups
+
+- **Only a real answer is an answer.** A DNS over HTTPS server that sends a sign-in page, a cut message or an answer to another question now counts as failed, and the other servers are asked. A truncated answer without a record no longer says that a name has no address. When every server sends such an answer, a platform name that has the plain DNS fallback (no connection region set, no proxy) can now be asked over plain DNS, which the local network can read. This helps on captive, filtered and censored networks.
+- **Fewer connection attempts left behind.** When a lookup ends while its server is still being dialed, at most two such attempts to each server go on. This saves memory and sockets where resolvers are blocked or slow, and through slow proxies.
+- **Old DNS answers are dropped when they run out.** An idle cache no longer keeps expired answers until the next lookup is stored.
+
 ### Platform post-quantum check
 
 - **The provider checks the platform's own servers.** Each connection to `bringyour.com` or `ur.network` api and connect hosts is also checked against the pinned post-quantum roots. By default a failed check is counted and warned about (at most once per 10 minutes) and the connection goes on. `urnet-tools set platform-auth on` refuses a failed connection, also closing and dialing again the open connections that did not pass, and `off` skips the check. The check authenticates the server only: it gives no post-quantum confidentiality. The environment variable is `URNETWORK_PLATFORM_AUTH`. `urnet-tools status` shows the setting and the result, and `/metrics` adds `urnet_platform_auth_info` and `urnet_platform_auth_checks_total`. Custom api or connect urls are never checked. The default check also sends the platform a count of the check results. See `PLATFORM-AUTH.md`.
 - **Enforcing comes later.** For now the check ships permissive: it warns and never refuses by default. A future release will change the default to enforcing.
+
 ### Held clients
 
 - **`urnet-tools proxy doctor` tests held proxies.** It tests held proxies (held by a cap or by the client limit) through the proxy itself: TCP connect, SOCKS5 handshake and auth, DNS through the proxy, and three small HTTP GETs with timing, about 3 KB per tested proxy. The report says which step failed and how many were tested. 20 or fewer held proxies are all tested; more are sampled at random across sources (10 percent, at least 20 and at most 50) and `--test-all` tests every one. `--dry-run` skips the tests; `--json` carries them in `held_tests`.
@@ -412,6 +421,7 @@
 - **The Chrome TLS hello is now the default everywhere.** Apps and tools that never set the switch present it too. Set `tls-hello go` or `URNETWORK_TLS_HELLO=go` to turn it off.
 
 - **Idle send sequences for control, server-role and nonzero logical data lanes retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. This fork has no logical data lanes yet, so client-role sends use lane zero and keep `IdleTimeout` (300s).
+
 ### Fixed
 
 - **Clients that require encryption get the first reply.** The provider answered on an encryption session of its own, which was still in its handshake. Its first reply left unencrypted and such a client discarded it. The provider now answers on the session that carried the request. Contracts and counted bytes do not change.
@@ -2221,6 +2231,7 @@ _Pre-release tag._
 - **Cross-user state and privilege isolation (PRs #439, #440, #441)**: delegated provider commands drop privileges to match target user; session save/load and hub link enforce strict file permissions (0700 state dir, 0644 trust files) and chown state assets to the unit owner; single-stdin password reader avoids TTY leakage. (PRs #439, #440, #441)
 
 ## [v3.23.0-fix.30.3] — 2026-08-19
+
 ### Added
 - **Busybox-safe mktemp for in-container updates**: `urnet-tools update` now uses `mktemp -d /tmp/urnetwork-update-XXXXXX` (directory template, busybox-compatible) instead of the broken `.tar.gz` suffix template that failed with `Invalid argument` on Alpine images. One `rm -rf` cleans up. Test harness hardened with a busybox-enforcing `mktemp` stub that rejects any template not ending in `XXXXXX`. New coverage: zero-byte tarballs, partial downloads overwritten by mirror, update-pending marker lifecycle, architecture mapping, busybox stub regression guard. (PR #406)
 - **Nightly self-update path hardened**: `start_nightly.sh` `func_check_update` stages the update in a busybox-safe temp dir, uses `curl -sfL` (fails on HTTP errors), cleans up on every failure path, and writes `update-pending` only after the binary swap + version write succeed. Previously it reused a shared `/tmp/urn_update`, downloaded with `curl -sL`, and set the marker before download/extraction completed; a failed update left the restart loop believing a new binary was installed. The metadata fetch is also guarded so a transient API or network failure cannot trip the script's `set -e` and kill the provider supervision loop; the check skips that attempt. The new binary is staged on the target filesystem and atomically renamed into place, and the version-file and restart-marker writes are checked so a partial install cannot falsely signal a restart.
@@ -2230,27 +2241,33 @@ _Pre-release tag._
 - **Default-provider selection completed**: `urnet-tools` now detects the current OS user on Linux, Darwin, and Windows (`currentUserName` cross-platform), discovers the provider running under that user, and auto-selects it for read-only commands (`logs`, `status`, `summary`). Gated by a real privilege check: root callers never auto-default; unprivileged callers only auto-default when exactly one reachable provider belongs to them. Surfaces selection reason (e.g., `auto-selected: sole provider for user alice (pid 1234)`). Falls back to explicit `sudo <binary>` hint when an unprivileged user has `sudo` available but the target provider is owned by another account. Test seams cover privilege guard, fallback message, and cross-platform username resolution. (PR #404)
 
 ## [v3.23.0-fix.30.2] — 2026-08-18
+
 ### Added
 - **Post-quantum encryption now works end to end**: the provider enables its encrypted session layer on the serving client (PR #400), and the control channel routes encrypted handshakes by generation id (PR #401). An app with post-quantum encryption turned on completes the handshake instead of stalling at the 60-second timeout. The provider stays Opportunistic, so plaintext apps are unaffected.
 
 - **urnet-tools usage text**: the help output now lists the full command surface (performance, proxy, hub, and maintenance commands) instead of only the core commands. (PR #402)
 
 ## [v3.23.0-fix.30.1] — 2026-08-17
+
 ### Added
 - **SMTP policy layer**: port 25 stays local-only; ports 465 and 587 require TLS. Owner-scoped eviction, one RST per rejected flow, and hostname-shaped EHLO/HELO arguments (PR #392).
 - **CFAA IP blocklist sync**: tables updated from upstream's feed sources (PR #395).
 - **Go tools fixes**: stopped-provider discovery restored, auto-update timers create/remove correctly, bare container-name targets accepted, cross-user provider discovery, and false-positive dashboard units excluded (PRs #393, #396, #399).
+
 ### Fixed
 - **Smoke-test harness**: proxy refresh waits for started_at; gh API 5xx retries in the labeler (PRs #397, #398).
+
 ### Changed
 - **Documentation restructure**: configuration tables, guide navigation, troubleshooting matrix (PR #394).
 
 ## [v3.23.0-fix.30] — 2026-08-16
+
 ### Added
 - **urnet-docker host-side proxy commands**: `proxy add`, `clear`, `remove`, `add-source`, `remove-source`, `refresh`, and `remove-dead` now run from the host. The exec plumbing is hidden. Example: `urnet-docker proxy add ~/proxies.txt`.
 - **macOS lifecycle support**: auto-start and auto-update use launchd agents. A headless fallback covers servers without a login session. Discovery uses pgrep because macOS has no /proc.
 - **Runner-based functional testing**: smoke tests run real auth and real providers on free Linux runners, replacing the test droplet for tool testing.
 - **Soak tests**: native and containerized providers each run a three-hour soak with a capped proxy pool, restart cycles, and client-ID reuse checks.
+
 ### Fixed
 - **Windows uninstall could never delete anything**: the safety guard rejected all Windows paths. It now accepts absolute drive paths and rejects volume roots.
 - **Windows auto-start/auto-update now use Task Scheduler** instead of the legacy startup-folder shortcut. Uninstall removes the scheduled tasks.
@@ -2259,6 +2276,7 @@ _Pre-release tag._
 - **Container wrapper supported only some proxy commands**: add-source and remove-source are now accepted.
 - **Linux uninstall orphaned the auto-update timer**: the timer is now disabled on uninstall.
 - **Build cache flake stalled image builds**: replaced with setup-go native cache and a retry.
+
 ### Changed
 - **Docker image tag model is explicit**: `latest` means the last tagged release. `main` tracks the current code. CI tests pull `main`.
 - **CI no longer false-passes**: tests verify provider authentication and fail loudly instead of swallowing errors.

@@ -270,7 +270,7 @@ func wrapDohDial(log Logger, path dohDialPath, dial DialContextFunction) DialCon
 	lastFailureLog := make([]atomic.Int64, dohPathCount)
 	return func(ctx context.Context, network string, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
-		if err != nil && int(path) < len(lastFailureLog) {
+		if err != nil && int(path) < len(lastFailureLog) && context.Cause(ctx) != errDohLeftDial {
 			now := time.Now().UnixNano()
 			previous := lastFailureLog[path].Load()
 			if previous == 0 || controlDialLogInterval <= time.Duration(now-previous) {

@@ -195,6 +195,10 @@ The provider binds a stopped carrier again by itself. Look for `ended and will b
 ### `platform-auth: ... FAILED` in status
 With the default setting nothing is refused. With `on`, run `urnet-tools set platform-auth default` to accept connections again, and check the host clock.
 
+### DNS over HTTPS
+A DoH body counts only when it answers the question asked (`net_http_doh_answer.go`). Anything else is that server's failure. A truncated answer without a record of the asked type is a failure, not "no address". Of the dials that ended requests leave behind, two per server go on (`net_http_doh_left_dials.go`). One timer per cache drops expired answers (`net_http_doh_cache_prune.go`). Refresh-ahead (`DohSettings.RefreshAheadFraction`, `net_http_doh_refresh.go`) is off and nothing sets it. Do not set it for the shared process cache: it resolves proxy targets on the host, and refresh would add host lookups.
+
+
 ## Documentation Index
 
 | Doc | Covers |
