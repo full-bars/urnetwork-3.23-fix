@@ -233,3 +233,75 @@ func TestPlatformAuthStatusAndWarnings(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 }
+
+// The warning and the applied line say what turning on does to connections
+// that are already open.
+func TestPlatformAuthLinesSayWhatOnDoesToOpenConnections(t *testing.T) {
+	withTempHome(t)
+	t.Setenv("URNETWORK_PLATFORM_AUTH", "")
+	state := newControlState()
+	check := installTestPlatformAuth(t, DefaultApiUrl, DefaultConnectUrl, state)
+	warning := captureTlog(t, func() {
+		check.observe("api.bringyour.com", connect.PlatformAuthOutcomeUnavailable)
+	})
+	for _, want := range []string{"urnet-tools set platform-auth on", "dials again", "restart claim daemons"} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("the warning lacks %q: %q", want, warning)
+		}
+	}
+	applied := captureTlog(t, func() {
+		handleControlRequest(state, controlRequest{Cmd: "set", Key: "platform_auth", Value: "on"})
+	})
+	for _, want := range []string{"applied platform_auth=on", "did not pass the check are closed", "restart claim daemons"} {
+		if !strings.Contains(applied, want) {
+			t.Errorf("the applied line lacks %q: %q", want, applied)
+		}
+	}
+	applied = captureTlog(t, func() {
+		handleControlRequest(state, controlRequest{Cmd: "set", Key: "platform_auth", Value: "default"})
+	})
+	if !strings.Contains(applied, "open ones keep going until they reconnect") {
+		t.Errorf("the applied line for default: %q", applied)
+	}
+}
+
+// A setting that is lost or not understood is named, since the check then runs
+// as default and refuses nothing.
+func TestPlatformAuthWarnsWhenTheSettingIsNotUsed(t *testing.T) {
+	previous := globalPlatformAuth.Load()
+	t.Cleanup(func() {
+		globalPlatformAuth.Store(previous)
+		connect.SetDefaultPlatformAuthPolicy(nil)
+	})
+	run := func() string {
+		return captureTlog(t, func() { initPlatformAuthForCommand(DefaultApiUrl, DefaultConnectUrl) })
+	}
+
+	home := withTempHome(t)
+	t.Setenv("URNETWORK_PLATFORM_AUTH", "enforce")
+	out := run()
+	for _, want := range []string{"URNETWORK_PLATFORM_AUTH", `"enforce"`, "default"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("unknown env value: the warning lacks %q: %q", want, out)
+		}
+	}
+
+	t.Setenv("URNETWORK_PLATFORM_AUTH", "")
+	if out := run(); strings.Contains(out, "⚠️") {
+		t.Errorf("a warning with nothing wrong: %q", out)
+	}
+
+	dir := filepath.Join(home, ".urnetwork")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "provider_state.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = run()
+	for _, want := range []string{"[platform-auth]", "provider_state.json", "platform_auth", "default"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("unreadable state: the warning lacks %q: %q", want, out)
+		}
+	}
+}

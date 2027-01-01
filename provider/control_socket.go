@@ -1864,14 +1864,18 @@ var applyLiveSideEffect = func(key, value string) error {
 		tlog("⚙️ [control] applied tls_hello=%s (was %s) — new connections %s; open ones keep theirs\n", onOff(chrome), onOff(previous), consequence)
 	case "platform_auth":
 		// read at each dial, so open connections keep going until they dial
-		// again
+		// again; on also makes those that did not pass the check dial again
 		canonical, ok := canonicalPlatformAuthValue(value)
 		if !ok {
 			canonical = resolvePlatformAuth(nil)
 		}
 		if check := globalPlatformAuth.Load(); check != nil {
 			check.setValue(canonical)
-			tlog("⚙️ [control] applied platform_auth=%s (new connections; open ones keep going until they reconnect)\n", canonical)
+			consequence := "new connections; open ones keep going until they reconnect"
+			if canonical == platformAuthOn {
+				consequence = "connections that did not pass the check are closed and dialed again, and refused while they fail it; claim daemons read the setting at start, so restart claim daemons"
+			}
+			tlog("⚙️ [control] applied platform_auth=%s (%s)\n", canonical, consequence)
 		}
 	case "ip_version":
 		return applyIpVersion(value)

@@ -44,10 +44,6 @@ const (
 // The least time between two warnings of a failed check.
 const platformAuthWarnInterval = 10 * time.Minute
 
-// The domains of the platform whose roots are pinned, as the apps name them
-// (sdk keyExchangeSpaceHosts).
-var platformAuthDomains = []string{"bringyour.com", "ur.network"}
-
 // canonicalPlatformAuthValue is the stored spelling of a platform_auth value.
 // urnet-tools does the same before it sends a value
 // (internal/urnettools/control_client.go).
@@ -108,10 +104,7 @@ func platformAuthHosts(serviceUrl string) []string {
 			continue
 		}
 		host := connect.NormalizeExtenderNetworkHost(parsedUrl.Hostname())
-		pinned := slices.ContainsFunc(platformAuthDomains, func(domain string) bool {
-			return strings.HasSuffix(host, "."+domain)
-		})
-		if pinned && !slices.Contains(names, host) {
+		if connect.PlatformAuthPinnedHost(host) && !slices.Contains(names, host) {
 			names = append(names, host)
 		}
 	}
@@ -156,20 +149,35 @@ func installPlatformAuth(apiUrl string, connectUrl string, state *controlState) 
 	connect.SetDefaultPlatformAuthPolicy(check.policy)
 }
 
+// warnUnusedPlatformAuth names a setting that is lost or not understood. The
+// check then runs as value, which may refuse nothing where on was meant.
+func warnUnusedPlatformAuth(stateErr error, value string) {
+	if stateErr != nil {
+		tlog("⚠️ [platform-auth] provider_state.json could not be read, so a stored platform_auth is not used and the check runs as %s: %s\n", value, stateErr)
+	}
+	env := os.Getenv("URNETWORK_PLATFORM_AUTH")
+	if _, ok := canonicalPlatformAuthValue(env); !ok && strings.TrimSpace(env) != "" {
+		tlog("⚠️ [platform-auth] URNETWORK_PLATFORM_AUTH=%q is not default, on or off; the check runs as %s\n", env, value)
+	}
+}
+
 // initPlatformAuthForCommand installs the check for any provider command, with
 // the stored or queued setting, before the command makes its first strategy.
 func initPlatformAuthForCommand(apiUrl string, connectUrl string) {
-	state, err := loadControlState()
-	if err != nil {
+	state, stateErr := loadControlState()
+	if stateErr != nil {
 		state = newControlState()
 	}
 	if err := replayPendingKey(state, "platform_auth"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		tlog("⚠️ [control] platform_auth queued overrides could not be read: %s\n", err)
 	}
+	warnUnusedPlatformAuth(stateErr, resolvePlatformAuth(state))
 	installPlatformAuth(apiUrl, connectUrl, state)
 }
 
-// setValue applies a canonical value to connections dialed from now on.
+// setValue applies a canonical value to connections dialed from now on. Turning
+// on also drops the pooled and unverified connections already open
+// (connect.PlatformAuthPolicy.SetMode).
 func (self *platformAuthCheck) setValue(value string) {
 	self.lock.Lock()
 	self.value = value
@@ -207,7 +215,7 @@ func (self *platformAuthCheck) observe(serverName string, outcome string) {
 	if serverName == "" {
 		serverName = "an api connection"
 	}
-	result := "connection kept (urnet-tools set platform-auth on refuses it)"
+	result := "connection kept (urnet-tools set platform-auth on closes unchecked connections and refuses each one that fails when it dials again; restart claim daemons so they follow)"
 	if self.value == platformAuthOn {
 		result = "connection refused"
 	}
