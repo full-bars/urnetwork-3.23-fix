@@ -127,6 +127,11 @@ func dohJsonResponseAnswers(body []byte, name string, qType dnsmessage.Type) boo
 	if err := json.Unmarshal(body, &response); err != nil || response.Status == nil {
 		return false
 	}
+	// a DNS response code is four bits, 0 through 15; a body with any other
+	// status is some other API's error, not an answer
+	if *response.Status < 0 || 15 < *response.Status {
+		return false
+	}
 	switch len(response.Question) {
 	case 1:
 		question := response.Question[0]

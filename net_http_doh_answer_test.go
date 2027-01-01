@@ -555,6 +555,67 @@ func TestDohQueryWireRawTruncatedAnswerNeedsARecord(t *testing.T) {
 	}
 }
 
+// A JSON body whose status is not a DNS response code is no answer, whichever
+// its question or answer records.
+func TestDohJsonStatusOutsideDnsRcodesIsNoResponse(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		body   string
+		answer bool
+	}{
+		{"403 error object", `{"status":403,"message":"blocked"}`, false},
+		{"502", `{"status":502}`, false},
+		{"negative", `{"Status":-1}`, false},
+		{"16", `{"Status":16}`, false},
+		{"65536 with a record", `{"Status":65536,"Answer":[{"type":1,"TTL":60,"data":"198.51.100.25"}]}`, false},
+		{"403 with the question", `{"status":403,"Question":[{"name":"page.example.","type":1}]}`, false},
+		{"refused", `{"Status":5}`, true},
+		{"formerr", `{"Status":1}`, true},
+	} {
+		if got := dohJsonResponseAnswers([]byte(c.body), "page.example", dnsmessage.TypeA); got != c.answer {
+			t.Errorf("%s: answer = %t, want %t", c.name, got, c.answer)
+		}
+	}
+}
+
+// A JSON error object with a status outside 0..15 is the primary server's
+// failure, so the backup server is asked for the address.
+func TestDohJsonInvalidStatusFallsBackToBackup(t *testing.T) {
+	primaryUrl := "https://192.0.2.81/dns-query"
+	backupUrl := "https://192.0.2.82/dns-query"
+	settings := DefaultDohSettings()
+	settings.Log = NewNoopLogger()
+	settings.IpVersion = 4
+	settings.DohServerStagger = 0
+	settings.DnsResolverSettings = &DnsResolverSettings{
+		EnableRemoteDoh:      true,
+		RemoteDohServersIpv4: []DohServer{{Url: primaryUrl, Format: DohFormatJson}},
+		BackupDohServersIpv4: []DohServer{{Url: backupUrl, Format: DohFormatJson}},
+	}
+	cache := NewDohCache(settings)
+	defer cache.Close()
+	backupAsked := 0
+	cache.httpClient.Transport = testDohRoundTripper(func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case "192.0.2.81":
+			return testDohBodyResponse(request, []byte(`{"status":403,"message":"blocked"}`)), nil
+		case "192.0.2.82":
+			backupAsked++
+			body := fmt.Sprintf(`{"Status":0,"Question":[{"name":"page.example.","type":1}],"Answer":[{"type":1,"TTL":60,"data":%q}]}`, testDohAnswerAddr)
+			return testDohBodyResponse(request, []byte(body)), nil
+		}
+		t.Errorf("asked unknown host %s", request.URL.Host)
+		return testDohBodyResponse(request, []byte(`{}`)), nil
+	})
+	addrs, _ := cache.QueryResult(t.Context(), "A", "page.example")
+	if len(addrs) != 1 || addrs[0] != testDohAnswerAddr {
+		t.Errorf("the name has %v, want %v", addrs, testDohAnswerAddr)
+	}
+	if backupAsked != 1 {
+		t.Errorf("backup asked %d times, want 1", backupAsked)
+	}
+}
+
 // Alone, such a body does not say that the name has no address unless it is a
 // whole answer to the question.
 func TestDohJsonWrongRecordsAloneAreNoAddress(t *testing.T) {
