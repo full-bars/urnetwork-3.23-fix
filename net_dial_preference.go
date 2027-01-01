@@ -58,7 +58,7 @@ func (self *ConnectSettings) dialPreferred(
 		return nil
 	}
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || isIPLiteralDialAddr(host) || isZonedIPLiteralDialHost(host) {
+	if err != nil || host == "" || isIPLiteralDialAddr(host) || isZonedIPLiteralDialHost(host) {
 		return nil
 	}
 	dial := func(preferredAddr netip.Addr) (net.Conn, error) {
