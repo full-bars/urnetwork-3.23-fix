@@ -20,6 +20,7 @@
 
 ### Security
 
+- Root's `urnet-tools` and `urnet-docker` no longer count as provider builds, so a process with the provider's name cannot make an update replace them.
 - Root updates of a provider in another account's home use that account's rights for backup, install, rollback and recovery. Before, any account on the host could make a root update write a file into a system directory by running a process with a chosen path.
 - `urnet-tools` run as root no longer starts the account's provider binary as root to read its version.
 - Root updates and provider commands refuse a root process that is not a provider build. Before, any account could start a setuid program under the name `urnetwork`, and a root update replaced that program.

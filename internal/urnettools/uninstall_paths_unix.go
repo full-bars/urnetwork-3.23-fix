@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -21,7 +22,17 @@ var uninstallEuid = os.Geteuid
 // information survives a rename, a custom path and -trimpath.
 var uninstallProviderBuild = func(f *os.File) bool {
 	info, err := buildinfo.Read(f)
-	return err == nil && (info.Main.Path == "github.com/urnetwork/connect" || info.Main.Path == "github.com/urfoundation/sn")
+	return err == nil && providerBuildInfo(info)
+}
+
+// providerBuildInfo takes any program of the provider's module except the
+// tools. Root keeps its own urnet-tools, and an account can start that file
+// under the provider's name.
+func providerBuildInfo(info *debug.BuildInfo) bool {
+	if strings.HasSuffix(info.Path, "/cmd/urnet-tools") || strings.HasSuffix(info.Path, "/cmd/urnet-docker") {
+		return false
+	}
+	return info.Main.Path == "github.com/urnetwork/connect" || info.Main.Path == "github.com/urfoundation/sn"
 }
 
 // Pin both parents before prompting or stopping anything. A missing target
