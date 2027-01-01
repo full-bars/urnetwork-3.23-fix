@@ -19,7 +19,8 @@ Root also changes a user unit, its drop-in and its timer with the rights of the
 account.
 
 In a directory that only root can change, root replaces a file only when it is a
-provider build, and the new file belongs to root. A process of root must be a
+provider build, and the new file belongs to root. `urnet-tools` and `urnet-docker`
+do not count as provider builds. A process of root must be a
 provider build as well, because any account can start a setuid program under the
 name `urnetwork`.
 
