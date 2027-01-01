@@ -42,7 +42,7 @@ func coldkeyStatusWallets(wallets ...*connect.SnWalletEntry) *connect.SnGetWalle
 func coldkeyStatusFetch(t *testing.T, dir string, mock *mockSnStatusAPI) *SnStatusInfo {
 	t.Helper()
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return mock }
+	newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 	info, err := FetchSnStatus(Provider{Unit: "test.service", StateDir: dir})
 	if err != nil {
@@ -211,7 +211,7 @@ func TestFetchSnStatusColdkeyWalletErrorIsShown(t *testing.T) {
 	mock := coldkeyStatusMock()
 	useMock := func(m *mockSnStatusAPI) *SnStatusInfo {
 		origAPI := newSnStatusAPI
-		newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return m }
+		newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return m }
 		t.Cleanup(func() { newSnStatusAPI = origAPI })
 		info, err := FetchSnStatus(Provider{Unit: "test.service", StateDir: coldkeyStatusDir(t)})
 		if err != nil {
@@ -250,7 +250,7 @@ func TestFetchSnStatusColdkeyWalletErrorIsShown(t *testing.T) {
 func TestFetchSnStatusColdkeyNoWalletReadOnTotalFailure(t *testing.T) {
 	mock := &mockSnStatusAPI{}
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return mock }
+	newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 
 	info, err := FetchSnStatus(Provider{Unit: "test.service", StateDir: coldkeyStatusDir(t)})

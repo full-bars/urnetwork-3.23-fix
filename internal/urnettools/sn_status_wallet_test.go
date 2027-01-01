@@ -46,7 +46,7 @@ func snStatusWalletTestMock(t *testing.T, wallet *connect.SnGetWalletResult) *mo
 		wallet: wallet,
 	}
 	origAPI := newSnStatusAPI
-	newSnStatusAPI = func(_ context.Context, _ string, _ string) snStatusAPI { return mock }
+	newSnStatusAPI = func(_ context.Context, _ string, _ string, _ string) snStatusAPI { return mock }
 	t.Cleanup(func() { newSnStatusAPI = origAPI })
 	return mock
 }
