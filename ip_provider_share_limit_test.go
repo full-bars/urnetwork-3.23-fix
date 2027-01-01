@@ -34,7 +34,10 @@ func newProviderShareLimitReceiveFixture(t *testing.T) (
 	nat := NewLocalUserNat(ctx, "share limit receive", nil, DefaultLocalUserNatSettings())
 	settings := DefaultRemoteUserNatProviderSettings()
 	settings.ShareLimiter = limiter
-	provider := NewRemoteUserNatProvider(client, nat, nil, settings)
+	// not registered with the process-wide dead-client sweeper: a synctest
+	// test constructs this provider inside its bubble, and the sweeper's
+	// durable ticker would outlive the bubble
+	provider := newRemoteUserNatProvider(client, nat, nil, settings)
 	t.Cleanup(func() {
 		provider.Close()
 		nat.Close()

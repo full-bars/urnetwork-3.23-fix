@@ -4013,6 +4013,20 @@ func NewRemoteUserNatProvider(
 	bw *ProxyBandwidth,
 	settings *RemoteUserNatProviderSettings,
 ) *RemoteUserNatProvider {
+	userNatProvider := newRemoteUserNatProvider(client, localUserNat, bw, settings)
+	registerDeadClientProvider(userNatProvider)
+	return userNatProvider
+}
+
+// newRemoteUserNatProvider builds the provider without registering it with the
+// process-wide dead-client sweeper. A provider built inside a synctest bubble
+// must not start that sweeper there: its durable ticker outlives the bubble.
+func newRemoteUserNatProvider(
+	client *Client,
+	localUserNat *LocalUserNat,
+	bw *ProxyBandwidth,
+	settings *RemoteUserNatProviderSettings,
+) *RemoteUserNatProvider {
 	userNatProvider := &RemoteUserNatProvider{
 		// one provider per proxy: keep the shared ingress cache small. A
 		// legitimate fragmented datagram is a few KiB. the per-source quota
@@ -4053,8 +4067,6 @@ func NewRemoteUserNatProvider(
 	userNatProvider.localUserNatUnsub = localUserNatUnsub
 	clientUnsub := client.AddReceiveCallback(userNatProvider.ClientReceive)
 	userNatProvider.clientUnsub = clientUnsub
-
-	registerDeadClientProvider(userNatProvider)
 
 	return userNatProvider
 }
