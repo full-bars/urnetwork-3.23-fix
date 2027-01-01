@@ -1380,7 +1380,9 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 	// each query normally.
 	dohCtx, dohCancel := context.WithCancel(ctx)
 	if self.lifecycleCtx != nil {
-		context.AfterFunc(self.lifecycleCtx, dohCancel)
+		// stopped on return, so the cache does not keep the caller's context
+		stop := context.AfterFunc(self.lifecycleCtx, dohCancel)
+		defer stop()
 	}
 	defer dohCancel()
 
