@@ -53,6 +53,8 @@ func clientStrategySettingsWithInternalDoh(settings *ClientStrategySettings) (*C
 	copied := *settings
 	copied.ConnectSettings = settings.ConnectSettings
 	baseConnectSettings := copied.ConnectSettings
+	// asked once, above the resolver
+	baseConnectSettings.DialPreference = nil
 	resolver := &internalDohResolver{
 		domains:                domains,
 		onlyWithIngressCountry: settings.InternalDohOnlyWithIngressCountry,
