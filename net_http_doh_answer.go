@@ -12,6 +12,8 @@ package connect
 import (
 	"encoding/binary"
 	"encoding/json"
+	"net/netip"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -88,17 +90,39 @@ func dnsSameFirstQuestion(response []byte, query []byte) bool {
 	return string(response[nameEnd:questionEnd]) == string(query[nameEnd:questionEnd])
 }
 
+// The address of a JSON record that answers qType: of that type, and of its
+// address family.
+func dohJsonAddr(answer DohAnswer, qType dnsmessage.Type) (netip.Addr, bool) {
+	if answer.Type != int(qType) || qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
+		return netip.Addr{}, false
+	}
+	ip, err := netip.ParseAddr(answer.Data)
+	if err != nil || ip.Is4() != (qType == dnsmessage.TypeA) {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
+// The value of a JSON record that answers a TXT question.
+func dohJsonTxt(answer DohAnswer, qType dnsmessage.Type) (string, bool) {
+	if qType != dnsmessage.TypeTXT || answer.Type != int(qType) {
+		return "", false
+	}
+	txt := joinDohJsonTxt(answer.Data)
+	return txt, txt != ""
+}
+
 // Whether body, of the JSON API, answers the question name and qType. The same
-// rule as dohResponseAnswers, but that an answer with records may leave the
-// question out: servers of this API are not held to send it. A body without a
-// Status, such as a sign-in page's object, is no answer, and neither is one
-// without a question that only says a name has nothing.
+// rule as dohResponseAnswers, but that a body with a record of the asked type
+// may leave the question out: servers of this API are not held to send it. A
+// body without a Status, such as a sign-in page's object, is no answer, and
+// neither is one without a question or such a record that only says a name has
+// nothing.
 func dohJsonResponseAnswers(body []byte, name string, qType dnsmessage.Type) bool {
 	var response struct {
-		Status   *int              `json:"Status"`
-		TC       bool              `json:"TC"`
-		Question []DohQuestion     `json:"Question"`
-		Answer   []json.RawMessage `json:"Answer"`
+		Status   *int          `json:"Status"`
+		Question []DohQuestion `json:"Question"`
+		Answer   []DohAnswer   `json:"Answer"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil || response.Status == nil {
 		return false
@@ -110,10 +134,12 @@ func dohJsonResponseAnswers(body []byte, name string, qType dnsmessage.Type) boo
 			strings.EqualFold(strings.TrimSuffix(question.Name, "."), strings.TrimSuffix(name, "."))
 	case 0:
 		switch dnsmessage.RCode(*response.Status) {
-		case dnsmessage.RCodeSuccess:
-			return 0 < len(response.Answer) || response.TC
-		case dnsmessage.RCodeNameError:
-			return 0 < len(response.Answer)
+		case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
+			return slices.ContainsFunc(response.Answer, func(answer DohAnswer) bool {
+				_, isAddr := dohJsonAddr(answer, qType)
+				_, isTxt := dohJsonTxt(answer, qType)
+				return isAddr || isTxt
+			})
 		}
 		return true
 	default:

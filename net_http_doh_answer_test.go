@@ -416,3 +416,80 @@ func TestDohJsonLookupWaitsForAnAnswerToTheQuestion(t *testing.T) {
 		})
 	}
 }
+
+// JSON bodies that hold no record of an A question.
+func testDohJsonWrongRecords() map[string]string {
+	question := `"Question":[{"name":"page.example.","type":1}]`
+	return map[string]string{
+		"an AAAA record, truncated":         `{"Status":0,"TC":true,` + question + `,"Answer":[{"type":28,"TTL":60,"data":"2001:db8::1"}]}`,
+		"an IPv6 address as an A record":    `{"Status":0,"TC":true,` + question + `,"Answer":[{"type":1,"TTL":60,"data":"2001:db8::1"}]}`,
+		"a TXT record with an address":      `{"Status":0,"TC":true,` + question + `,"Answer":[{"type":16,"TTL":60,"data":"203.0.113.9"}]}`,
+		"a TXT record":                      `{"Status":0,"TC":true,` + question + `,"Answer":[{"type":16,"TTL":60,"data":"\"hello\""}]}`,
+		"an AAAA record":                    `{"Status":0,` + question + `,"Answer":[{"type":28,"TTL":60,"data":"2001:db8::1"}]}`,
+		"no question, a null record":        `{"Status":0,"Answer":[null]}`,
+		"no question, an empty record":      `{"Status":0,"Answer":[{}]}`,
+		"no question, another type":         `{"Status":0,"Answer":[{"type":28,"TTL":60,"data":"2001:db8::1"}]}`,
+		"no question, truncated, no record": `{"Status":0,"TC":true,"Answer":[null]}`,
+		"no question, no such name":         `{"Status":3,"Answer":[null]}`,
+	}
+}
+
+// A record of another type or family is no address of the asked one, whichever
+// of the two servers answers first.
+func TestDohJsonTakesOnlyTheAskedRecords(t *testing.T) {
+	right := fmt.Sprintf(`{"Status":0,"Question":[{"name":"page.example.","type":1}],"Answer":[{"type":1,"TTL":60,"data":%q}]}`, testDohAnswerAddr)
+	for name, body := range testDohJsonWrongRecords() {
+		for _, wrongFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/wrong first %t", name, wrongFirst), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					release := make(chan struct{})
+					cache := NewDohCache(testDohAnswerSettings(DohFormatJson, testDohAnswerFirstUrl, testDohAnswerSecondUrl))
+					defer cache.Close()
+					cache.httpClient.Transport = testDohRoundTripper(func(request *http.Request) (*http.Response, error) {
+						isWrong := strings.Contains(testDohAnswerFirstUrl, request.URL.Host)
+						if isWrong != wrongFirst {
+							select {
+							case <-release:
+							case <-request.Context().Done():
+								return nil, request.Context().Err()
+							}
+						}
+						if isWrong {
+							return testDohBodyResponse(request, []byte(body)), nil
+						}
+						return testDohBodyResponse(request, []byte(right)), nil
+					})
+					done := make(chan []netip.Addr, 1)
+					go func() {
+						addrs, _ := cache.QueryResult(context.Background(), "A", "page.example")
+						done <- addrs
+					}()
+					synctest.Wait()
+					close(release)
+					if addrs := <-done; len(addrs) != 1 || addrs[0] != testDohAnswerAddr {
+						t.Errorf("the name has %v, want %v", addrs, testDohAnswerAddr)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Alone, such a body does not say that the name has no address unless it is a
+// whole answer to the question.
+func TestDohJsonWrongRecordsAloneAreNoAddress(t *testing.T) {
+	for name, body := range testDohJsonWrongRecords() {
+		t.Run(name, func(t *testing.T) {
+			cache := NewDohCache(testDohAnswerSettings(DohFormatJson, testDohAnswerFirstUrl))
+			defer cache.Close()
+			cache.httpClient.Transport = testDohRoundTripper(func(request *http.Request) (*http.Response, error) {
+				return testDohBodyResponse(request, []byte(body)), nil
+			})
+			addrs, authoritative := cache.QueryResult(t.Context(), "A", "page.example")
+			// the one whole answer to the question: no A record
+			if want := name == "an AAAA record"; len(addrs) != 0 || authoritative != want {
+				t.Errorf("the name has %v, authoritative %t, want none and %t", addrs, authoritative, want)
+			}
+		})
+	}
+}

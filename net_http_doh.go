@@ -2562,15 +2562,11 @@ func dohQueryJson(ctx context.Context, httpClient *http.Client, dohUrl string, r
 		return result
 	}
 	for _, answer := range dohResponse.Answer {
-		if ip, err := netip.ParseAddr(answer.Data); err == nil {
+		// records of another type or family are not what was asked
+		if ip, ok := dohJsonAddr(answer, qType); ok {
 			result.AddrTtls[ip] = max(result.AddrTtls[ip], answer.TTL)
-			continue
-		}
-		if answer.Type == int(dnsmessage.TypeTXT) {
-			txt := joinDohJsonTxt(answer.Data)
-			if txt != "" && !slices.Contains(result.Txts, txt) {
-				result.Txts = append(result.Txts, txt)
-			}
+		} else if txt, ok := dohJsonTxt(answer, qType); ok && !slices.Contains(result.Txts, txt) {
+			result.Txts = append(result.Txts, txt)
 		}
 	}
 	if len(result.AddrTtls) == 0 && len(result.Txts) == 0 {

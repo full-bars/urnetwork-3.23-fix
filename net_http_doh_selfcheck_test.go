@@ -18,12 +18,17 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// Answers each DoH host with its own A records, in memory.
+// Answers each DoH host with its own address records, each of the type of its
+// family, in memory.
 func dohAnswerClient(answers map[string][]string) *http.Client {
 	return &http.Client{Transport: dohRoundTripper(func(r *http.Request) (*http.Response, error) {
 		response := &DohResponse{}
 		for _, data := range answers[r.URL.Host] {
-			response.Answer = append(response.Answer, DohAnswer{Type: 1, TTL: 60, Data: data})
+			recordType := dnsmessage.TypeA
+			if strings.Contains(data, ":") {
+				recordType = dnsmessage.TypeAAAA
+			}
+			response.Answer = append(response.Answer, DohAnswer{Type: int(recordType), TTL: 60, Data: data})
 		}
 		body, err := json.Marshal(response)
 		if err != nil {
@@ -40,10 +45,13 @@ func dohAnswerAddrs(settings *DohSettings, answers map[string][]string, servers 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	result := dohQueryWithClientResult(ctx, dohAnswerClient(answers), nil, dohServers, 0, "A", settings, name)
 	addrs := []string{}
-	for addr := range result.AddrTtls {
-		addrs = append(addrs, addr.String())
+	// both types, so a record of either family is judged
+	for _, recordType := range []string{"A", "AAAA"} {
+		result := dohQueryWithClientResult(ctx, dohAnswerClient(answers), nil, dohServers, 0, recordType, settings, name)
+		for addr := range result.AddrTtls {
+			addrs = append(addrs, addr.String())
+		}
 	}
 	slices.Sort(addrs)
 	return addrs
