@@ -607,6 +607,17 @@ type pionLeveledLogger struct {
 	log       Logger
 	scope     string
 	errorOnly bool
+	// tally receives counted STUN pulses; nil means the process-global
+	// aggregate. Tests inject their own so a window emit or another
+	// goroutine's pulse cannot move the counters they assert on.
+	tally *stunTallyT
+}
+
+func (self *pionLeveledLogger) stunTally() *stunTallyT {
+	if self.tally != nil {
+		return self.tally
+	}
+	return stunTally
 }
 
 func (self *pionLeveledLogger) Trace(msg string) {
@@ -639,7 +650,7 @@ func (self *pionLeveledLogger) Debugf(format string, args ...any) {
 	// formatting cost stays off every other pion call.
 	if self.scope == "ice" {
 		if msg := fmt.Sprintf(format, args...); isStunFailLine(self.scope, msg) {
-			stunTally.record(false, self.log)
+			self.stunTally().record(false, self.log)
 		}
 	}
 	if self.errorOnly {
@@ -678,7 +689,7 @@ func (self *pionLeveledLogger) Warnf(format string, args ...any) {
 	// "STUN host ... filtered for location tracking reasons") surface here;
 	// count one fail pulse toward the process-wide [stun] aggregate.
 	if isStunFailLine(self.scope, fmt.Sprintf(format, args...)) {
-		stunTally.record(false, self.log)
+		self.stunTally().record(false, self.log)
 	}
 	if self.errorOnly {
 		return

@@ -202,19 +202,16 @@ func (quietLogger) V(int32) Verbose         { return quietVerbose{} }
 // reach the aggregate with verbose logging OFF — the production case. Gating the
 // count behind V(2) meant DNS and srflx failures never counted at all.
 func TestPionDebugfCountsFailuresAtProductionLogLevel(t *testing.T) {
-	pl := &pionLeveledLogger{log: quietLogger{}, scope: "ice"}
-
-	stunTally.mu.Lock()
-	before := stunTally.fail
-	stunTally.mu.Unlock()
+	// A private tally: the process-global one is shared with every other test
+	// and real pion log line in this package, and a window emit there resets
+	// fail to zero, so a before/after delta on it is order and time dependent.
+	tally := &stunTallyT{}
+	pl := &pionLeveledLogger{log: quietLogger{}, scope: "ice", tally: tally}
 
 	pl.Debugf("Failed to resolve STUN host: udp4 %s: no such host", "stun:foo:3478")
 
-	stunTally.mu.Lock()
-	after := stunTally.fail
-	stunTally.mu.Unlock()
-	if after != before+1 {
-		t.Errorf("STUN gather failure at level 0 must count: fail %d -> %d", before, after)
+	if tally.fail != 1 || tally.ok != 0 {
+		t.Errorf("STUN gather failure at level 0 must count: fail=%d ok=%d, want fail=1 ok=0", tally.fail, tally.ok)
 	}
 	StopStunProbe()
 }
