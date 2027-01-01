@@ -203,7 +203,9 @@ func (self *h3PathHold) noteCarrierUp(key h3PathHoldKey, generation uint64, now 
 }
 
 // The connection of the token ended. One whose peer was still heard keeps
-// showing that its mode carries for CarrierRecentTimeout.
+// showing that its mode carries for CarrierRecentTimeout. One that died silent
+// takes that recent record with it, unless another connection of the same key
+// is still up.
 func (self *h3PathHold) noteCarrierDown(token uint64, peerHeard bool, now time.Time) {
 	if self == nil || token == 0 {
 		return
@@ -220,9 +222,21 @@ func (self *h3PathHold) noteCarrierDown(token uint64, peerHeard bool, now time.T
 		if endTime, ok := self.carriedEndTimes[carrier.key]; !ok || endTime.Before(now) {
 			self.carriedEndTimes[carrier.key] = now
 		}
+	} else if !self.liveCarrierWithKeyWithLock(carrier.key) {
+		delete(self.carriedEndTimes, carrier.key)
 	}
 	self.notifyChangedWithLock()
 	self.notifyCarriersChangedWithLock()
+}
+
+// Whether a connection of the key is still up.
+func (self *h3PathHold) liveCarrierWithKeyWithLock(key h3PathHoldKey) bool {
+	for _, carrier := range self.liveCarriers {
+		if carrier.key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Whether a mode other than the key's carries on its ip family at now, and

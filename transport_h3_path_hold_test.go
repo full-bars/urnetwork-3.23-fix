@@ -222,3 +222,56 @@ func TestH3PathHoldEndsOnANetworkChange(t *testing.T) {
 		}
 	}
 }
+
+// A clean close records a recent carrier; when the only live connection of
+// that key then dies silent, the recent record goes with it so a held mode
+// is free to dial at once.
+func TestH3PathHoldForgetsRecentCarrierWhenItDiesSilent(t *testing.T) {
+	settings := DefaultH3PathHoldSettings()
+	pathHold := newH3PathHold(*settings)
+	key := h3PathHoldKey{mode: TransportModeH3}
+	h1Key := h3PathHoldKey{mode: TransportModeH1}
+	now := time.Unix(1_000_000, 0)
+	generation := pathHold.generation()
+	h1Old := pathHold.noteCarrierUp(h1Key, generation, now.Add(-time.Hour))
+	for range settings.EarlyDeathCount {
+		pathHold.noteEnd(key, generation, testingH3PathHoldEnd(25*time.Second, true), now)
+	}
+	holdEnd := now.Add(settings.HoldTimeout)
+	if held, _ := pathHold.heldUntil(key, now); !held.Equal(holdEnd) {
+		t.Fatalf("held until %s beside the old h1, want %s", held, holdEnd)
+	}
+	pathHold.noteCarrierDown(h1Old, true, now)
+	h1 := pathHold.noteCarrierUp(h1Key, generation, now.Add(10*time.Second))
+	pathHold.noteCarrierDown(h1, false, now.Add(40*time.Second))
+	if held, _ := pathHold.heldUntil(key, now.Add(40*time.Second)); !held.IsZero() {
+		t.Fatalf("held until %s with no carrier, want not held", held)
+	}
+}
+
+// A silent death of one connection keeps the recent carrier record while
+// another connection of the same key is still up.
+func TestH3PathHoldKeepsRecentCarrierWhileSameKeyConnectionLives(t *testing.T) {
+	settings := DefaultH3PathHoldSettings()
+	pathHold := newH3PathHold(*settings)
+	key := h3PathHoldKey{mode: TransportModeH3}
+	h1Key := h3PathHoldKey{mode: TransportModeH1}
+	now := time.Unix(1_000_000, 0)
+	generation := pathHold.generation()
+	h1Old := pathHold.noteCarrierUp(h1Key, generation, now.Add(-time.Hour))
+	for range settings.EarlyDeathCount {
+		pathHold.noteEnd(key, generation, testingH3PathHoldEnd(25*time.Second, true), now)
+	}
+	holdEnd := now.Add(settings.HoldTimeout)
+	pathHold.noteCarrierDown(h1Old, true, now)
+	h1A := pathHold.noteCarrierUp(h1Key, generation, now.Add(10*time.Second))
+	h1B := pathHold.noteCarrierUp(h1Key, generation, now.Add(10*time.Second))
+	pathHold.noteCarrierDown(h1A, false, now.Add(40*time.Second))
+	if held, _ := pathHold.heldUntil(key, now.Add(40*time.Second)); !held.Equal(holdEnd) {
+		t.Fatalf("held until %s while another h1 lives, want %s", held, holdEnd)
+	}
+	pathHold.noteCarrierDown(h1B, false, now.Add(50*time.Second))
+	if held, _ := pathHold.heldUntil(key, now.Add(50*time.Second)); !held.IsZero() {
+		t.Fatalf("held until %s after the last h1 died silent, want not held", held)
+	}
+}
