@@ -19,6 +19,10 @@ type p2pUdpBatchWriterLinux struct {
 	messages4   []ipv4.Message
 	messages6   []ipv6.Message
 	addresses   []net.UDPAddr
+	// connected sends every message to the socket's one peer, with an empty
+	// destination: sendmmsg keeps the connected peer only when the message
+	// names no address.
+	connected bool
 }
 
 // newP2pUdpBatchWriter selects the address family once per socket.
@@ -26,14 +30,16 @@ func newP2pUdpBatchWriter(
 	connection transport.UDPConn,
 	network string,
 	batchSize int,
+	connected bool,
 ) p2pUdpBatchWriter {
 	udpConnection, ok := connection.(*net.UDPConn)
 	if !ok {
-		return &p2pUdpBatchWriterFallback{connection: connection}
+		return &p2pUdpBatchWriterFallback{connection: connection, connected: connected}
 	}
 	writer := &p2pUdpBatchWriterLinux{
 		buffers:   make([][][]byte, batchSize),
 		addresses: make([]net.UDPAddr, batchSize),
+		connected: connected,
 	}
 	for writeIndex := range batchSize {
 		writer.buffers[writeIndex] = make([][]byte, 1)
@@ -60,6 +66,9 @@ func (self *p2pUdpBatchWriterLinux) writeBatch(
 ) (int, error) {
 	for writeIndex, write := range writes {
 		self.buffers[writeIndex][0] = write.packet
+		if self.connected {
+			continue
+		}
 		address := write.address
 		self.addresses[writeIndex] = *net.UDPAddrFromAddrPort(address)
 		if self.connection6 != nil {

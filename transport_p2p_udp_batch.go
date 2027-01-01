@@ -79,7 +79,7 @@ func (self *p2pUdpBatchNet) ListenUDP(
 		return nil, err
 	}
 	applyP2pUdpSocketBuffers(connection, self.socketBufferByteCount)
-	return newP2pUdpBatchConn(connection, network, self.queueSize, self.batchSize), nil
+	return newP2pUdpBatchConn(connection, network, self.queueSize, self.batchSize, false), nil
 }
 
 // ListenPacket covers Pion call sites that request the net.PacketConn shape.
@@ -101,6 +101,7 @@ func (self *p2pUdpBatchNet) ListenPacket(
 		network,
 		self.queueSize,
 		self.batchSize,
+		false,
 	), nil
 }
 
@@ -115,7 +116,8 @@ func (self *p2pUdpBatchNet) DialUDP(
 	if err != nil {
 		return nil, err
 	}
-	return newP2pUdpBatchConn(connection, network, self.queueSize, self.batchSize), nil
+	// A dialed socket is connected: it has one peer and refuses WriteTo*.
+	return newP2pUdpBatchConn(connection, network, self.queueSize, self.batchSize, true), nil
 }
 
 // One queued write owns a pooled copy and a value-form destination.
@@ -150,6 +152,9 @@ func writeP2pUdpBatch(writeCount int, send func(writtenCount int) (int, error)) 
 // custom Pion network does not expose a concrete UDP socket.
 type p2pUdpBatchWriterFallback struct {
 	connection transport.UDPConn
+	// connected sockets have one peer and refuse WriteTo* with
+	// net.ErrWriteToConnected, so they send through Write.
+	connected bool
 }
 
 // writeBatch completes every ready write or returns the first socket error.
@@ -160,12 +165,15 @@ func (self *p2pUdpBatchWriterFallback) writeBatch(
 	for writeIndex, write := range writes {
 		var byteCount int
 		var err error
-		if concrete {
+		switch {
+		case self.connected:
+			byteCount, err = self.connection.Write(write.packet)
+		case concrete:
 			byteCount, err = udpConnection.WriteToUDPAddrPort(
 				write.packet,
 				write.address,
 			)
-		} else {
+		default:
 			byteCount, err = self.connection.WriteToUDP(
 				write.packet,
 				net.UDPAddrFromAddrPort(write.address),
@@ -200,6 +208,9 @@ type p2pUdpBatchConn struct {
 	spaceMonitor      *Monitor
 	writeDeadlineLock sync.Mutex
 	writeDeadline     time.Time
+	// connected is set for a socket from DialUDP, which has one peer and
+	// refuses every WriteTo* with net.ErrWriteToConnected.
+	connected bool
 }
 
 // newP2pUdpBatchConn starts one writer that preserves socket write order.
@@ -208,6 +219,7 @@ func newP2pUdpBatchConn(
 	network string,
 	queueSize int,
 	batchSize int,
+	connected bool,
 ) *p2pUdpBatchConn {
 	ctx, cancel := context.WithCancel(context.Background())
 	batchConnection := &p2pUdpBatchConn{
@@ -216,8 +228,9 @@ func newP2pUdpBatchConn(
 		cancel:       cancel,
 		writes:       make(chan p2pUdpQueuedWrite, queueSize),
 		batchSize:    batchSize,
-		writer:       newP2pUdpBatchWriter(connection, network, batchSize),
+		writer:       newP2pUdpBatchWriter(connection, network, batchSize, connected),
 		spaceMonitor: NewMonitor(),
+		connected:    connected,
 	}
 	batchConnection.workerWaitGroup.Add(1)
 	go HandleError(batchConnection.run)
@@ -410,6 +423,10 @@ func (self *p2pUdpBatchConn) writeDirect(
 	packet []byte,
 	address netip.AddrPort,
 ) (int, error) {
+	if self.connected {
+		// a connected socket has one peer and refuses WriteTo*
+		return self.UDPConn.Write(packet)
+	}
 	if udpConnection, ok := self.UDPConn.(*net.UDPConn); ok {
 		return udpConnection.WriteToUDPAddrPort(packet, address)
 	}

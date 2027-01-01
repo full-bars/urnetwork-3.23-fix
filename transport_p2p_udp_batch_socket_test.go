@@ -61,6 +61,71 @@ func TestP2pUdpBatchNetSendsABurstOnRealSockets(t *testing.T) {
 	})
 }
 
+// A connected socket from DialUDP, as TURN-S over UDP uses, writes control
+// datagrams synchronously and a media burst through the queue, to its peer.
+func TestP2pUdpBatchNetWritesOnAConnectedSocket(t *testing.T) {
+	forEachIpVersion(t, func(t *testing.T, ipVersion int) {
+		standardNet, err := stdnet.NewNet()
+		if err != nil {
+			t.Fatal(err)
+		}
+		receiver, err := net.ListenUDP(testUdpNetwork(ipVersion), testLoopbackUdpAddr(ipVersion))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer receiver.Close()
+		batchNet := newP2pUdpBatchNet(standardNet, 16, 4, 1<<20)
+		connection, err := batchNet.DialUDP(
+			testUdpNetwork(ipVersion),
+			nil,
+			receiver.LocalAddr().(*net.UDPAddr),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connection.Close()
+		control := []byte{0x16, 0xfe, 0xfd, 1}
+		if _, err := connection.Write(control); err != nil {
+			t.Fatalf("control write: %v", err)
+		}
+		const packetCount = 12
+		for i := range packetCount {
+			if _, err := connection.Write([]byte{0x80, byte(i)}); err != nil {
+				t.Fatalf("queued write %d: %v", i, err)
+			}
+		}
+		if err := receiver.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		packet := make([]byte, 32)
+		byteCount, _, err := receiver.ReadFromUDPAddrPort(packet)
+		if err != nil {
+			t.Fatalf("control packet: %v", err)
+		}
+		if !bytes.Equal(packet[:byteCount], control) {
+			t.Fatalf("control packet arrived as %x", packet[:byteCount])
+		}
+		for i := range packetCount {
+			byteCount, _, err := receiver.ReadFromUDPAddrPort(packet)
+			if err != nil {
+				t.Fatalf("packet %d: %v", i, err)
+			}
+			if byteCount != 2 || packet[1] != byte(i) {
+				t.Fatalf("packet %d arrived as %x", i, packet[:byteCount])
+			}
+		}
+		batchConnection, ok := connection.(*p2pUdpBatchConn)
+		if !ok {
+			t.Fatalf("connection = %T", connection)
+		}
+		select {
+		case <-batchConnection.ctx.Done():
+			t.Fatalf("the connected socket ended: %v", batchConnection.writeError)
+		default:
+		}
+	})
+}
+
 // Batching is off by default, since only the fast path sends what it queues.
 // The socket buffers stay sized either way.
 func TestP2pUdpSocketNetSelection(t *testing.T) {

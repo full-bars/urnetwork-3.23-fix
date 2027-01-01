@@ -12,8 +12,9 @@ func newP2pUdpBatchWriter(
 	connection transport.UDPConn,
 	network string,
 	batchSize int,
+	connected bool,
 ) p2pUdpBatchWriter {
 	_ = network
 	_ = batchSize
-	return &p2pUdpBatchWriterFallback{connection: connection}
+	return &p2pUdpBatchWriterFallback{connection: connection, connected: connected}
 }
