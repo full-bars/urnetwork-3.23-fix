@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pion/transport/v5"
@@ -301,7 +302,9 @@ func (self *p2pUdpBatchConn) run() {
 // writeAll writes the batch in order. A datagram the system has no room for at
 // that moment is lost, as in any full queue on its path, and the ones after it
 // are written: macOS and iOS refuse it while the interface's queue is full. room
-// ends the socket if it stays full. Every other error ends it here.
+// ends the socket if it stays full. A write error about one datagram or one
+// moment loses that datagram and the batch goes on; only an error that means
+// the socket can no longer be written ends it here.
 func (self *p2pUdpBatchConn) writeAll(writes []p2pUdpQueuedWrite, room *DatagramRoomLimit) error {
 	for 0 < len(writes) {
 		writtenCount, err := self.writeBatch(writes)
@@ -309,7 +312,17 @@ func (self *p2pUdpBatchConn) writeAll(writes []p2pUdpQueuedWrite, room *Datagram
 			room.Passed()
 		}
 		if err != nil {
-			if len(writes) <= writtenCount || !room.Refused(err, writes[writtenCount].packet, writes[writtenCount].address) {
+			if len(writes) <= writtenCount {
+				if datagramWriteEndedSocket(err) {
+					return err
+				}
+				return nil
+			}
+			if room.Refused(err, writes[writtenCount].packet, writes[writtenCount].address) {
+				writes = writes[writtenCount+1:]
+				continue
+			}
+			if datagramWriteEndedSocket(err) {
 				return err
 			}
 			writes = writes[writtenCount+1:]
@@ -321,6 +334,18 @@ func (self *p2pUdpBatchConn) writeAll(writes []p2pUdpQueuedWrite, room *Datagram
 		return nil
 	}
 	return nil
+}
+
+// datagramWriteEndedSocket reports whether a write error means the socket
+// itself can no longer be written. A closed socket, a bad descriptor or a
+// non-socket descriptor ends it; errors about one datagram or one moment, such
+// as EMSGSIZE, EPERM, ENETUNREACH, EHOSTUNREACH or ECONNREFUSED, fail only that
+// datagram on an unwrapped socket and leave it usable.
+func datagramWriteEndedSocket(err error) bool {
+	return errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, syscall.EBADF) ||
+		errors.Is(err, syscall.ENOTSOCK)
 }
 
 // writeBatch gives the writer one batch at a time: the room limit's last try

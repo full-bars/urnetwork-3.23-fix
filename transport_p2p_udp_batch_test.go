@@ -225,7 +225,7 @@ func TestP2pUdpBatchConnHonorsQueueDeadline(t *testing.T) {
 // error closes the queue and becomes the deterministic error of later writes.
 func TestP2pUdpBatchConnPublishesWriterFailure(t *testing.T) {
 	forEachIpVersion(t, func(t *testing.T, ipVersion int) {
-		writeErr := errors.New("injected UDP write failure")
+		writeErr := net.ErrClosed
 		writes := make(chan []p2pUdpQueuedWrite, 1)
 		writer := &p2pUdpBatchTestWriter{
 			calls: writes,
