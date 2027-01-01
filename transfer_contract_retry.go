@@ -46,6 +46,18 @@ func jitterContractRetryWait(interval time.Duration, fraction float64, random fu
 	return interval - spread/2 + offset
 }
 
+// The contract retry interval while the backend is degraded is capped at the
+// base retry interval, so a sequence checks for recovery at the base cadence
+// instead of waiting out the 30 s degraded interval. The cap applies to the
+// interval before any jitter is drawn: capping the jittered wait pinned every
+// draw past the cap to the same instant, and the sequences retried together.
+func capContractRetryInterval(interval time.Duration, base time.Duration, degraded bool) time.Duration {
+	if degraded && base > 0 {
+		return min(interval, base)
+	}
+	return interval
+}
+
 // Whether a failed control round trip is the platform's rate limit rather than
 // an outage. A typed status other than 429 is never a rate limit, and a bare
 // "429" in text is not matched: it is as likely a port or a count.

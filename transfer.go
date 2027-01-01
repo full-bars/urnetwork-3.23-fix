@@ -4011,9 +4011,9 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 		// retries. Keeping a running maximum instead held a 15-60s wait
 		// after the denial had already cleared.
 		scheduledInterval := self.sendBufferSettings.CreateContractRetryInterval
-		retryInterval := func() time.Duration {
+		retryInterval := func(degraded bool) time.Duration {
 			interval := scheduledInterval
-			if isBackendDegraded() {
+			if degraded {
 				interval = 30 * time.Second
 			}
 			if denialBackoff := self.client.ContractManager().getDenialBackoff(self.destination.DestinationId); denialBackoff > interval {
@@ -4024,7 +4024,9 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 
 		if self.sendContract != nil {
 			// there should be a queued up contract
-			initialWait := min(self.sendBufferSettings.CreateContractTimeout, retryInterval())
+			degraded := isBackendDegraded()
+			initialWait := min(self.sendBufferSettings.CreateContractTimeout, retryInterval(degraded))
+			initialWait = capContractRetryInterval(initialWait, self.sendBufferSettings.CreateContractRetryInterval, degraded)
 			if self.sendContract.expired() {
 				initialWait = 0
 			}
@@ -4065,13 +4067,10 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 			}
 
 			wait := jitterContractRetryWait(
-				retryInterval(),
+				capContractRetryInterval(retryInterval(skipped), self.sendBufferSettings.CreateContractRetryInterval, skipped),
 				self.sendBufferSettings.CreateContractRetryJitter,
 				self.sendBufferSettings.contractRetryDrawForTest,
 			)
-			if base := self.sendBufferSettings.CreateContractRetryInterval; skipped && base > 0 {
-				wait = min(wait, base)
-			}
 			if traceNextContract(min(timeout, wait)) {
 				return true
 			}

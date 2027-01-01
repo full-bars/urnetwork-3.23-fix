@@ -22,12 +22,17 @@ func TestAstra39ContractRetriesAfterRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		resetBackendDegraded()
 		defer resetBackendDegraded()
-		backendFailures.Store(&backendFailureState{count: backendDegradedFailThreshold, stamp: time.Now().Add(-92 * time.Second).UnixNano()})
+		// the degraded window ends a second from now, while the first retry
+		// wait runs, so the sequence probes as soon as it is allowed to
+		backendFailures.Store(&backendFailureState{
+			count: backendDegradedFailThreshold,
+			stamp: time.Now().Add(-(backendDegradedWindow - time.Second)).UnixNano(),
+		})
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		settings := DefaultClientSettingsNoNetworkEvents()
 		settings.EncryptionSettings.Mode = EncryptionModeOff
-		settings.SendBufferSettings.CreateContractRetryInterval = 30 * time.Second
+		settings.SendBufferSettings.CreateContractRetryInterval = time.Second
 		settings.SendBufferSettings.CreateContractRetryJitter = 0.5
 		settings.SendBufferSettings.contractRetryDrawForTest = func(n int64) int64 { return n - 1 }
 		oob := &recoveryProbeOob{calls: make(chan struct{}, 1)}
@@ -39,14 +44,115 @@ func TestAstra39ContractRetriesAfterRecovery(t *testing.T) {
 		done := make(chan struct{})
 		go func() { defer close(done); seq.updateContract(512) }()
 		synctest.Wait()
-		<-time.After(30 * time.Second)
+		<-time.After(2 * time.Second)
 		synctest.Wait()
 		select {
 		case <-oob.calls:
 		case <-done:
 			t.Fatal("sequence timed out without probing recovered backend")
 		default:
-			t.Fatal("no request by the base interval after recovery")
+			t.Fatal("no request after the backend recovered")
+		}
+		seq.Cancel()
+		<-done
+	})
+}
+
+// While the backend is degraded the retry interval is capped at the base
+// interval before the wait is jittered: a high draw waits longer than the
+// base interval instead of every sequence collapsing onto the base instant.
+func TestAstra39DegradedRetryWaitStaysRandomized(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetBackendDegraded()
+		defer resetBackendDegraded()
+		backendFailures.Store(&backendFailureState{count: backendDegradedFailThreshold, stamp: time.Now().UnixNano()})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultClientSettingsNoNetworkEvents()
+		settings.EncryptionSettings.Mode = EncryptionModeOff
+		settings.SendBufferSettings.CreateContractRetryInterval = time.Second
+		settings.SendBufferSettings.CreateContractRetryJitter = 0.5
+		settings.SendBufferSettings.contractRetryDrawForTest = func(n int64) int64 { return n - 1 }
+		oob := &recoveryProbeOob{calls: make(chan struct{}, 1)}
+		client := NewClient(ctx, NewId(), oob, settings)
+		defer client.Cancel()
+		buffer := NewSendBuffer(ctx, client, settings.SendBufferSettings)
+		seq := NewSendSequence(ctx, client, buffer, DestinationId(NewId()), MultiHopId{}, false, true, sequenceTlsRoleClient, false, settings.SendBufferSettings)
+		defer seq.Cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); seq.updateContract(512) }()
+		synctest.Wait()
+		// the first wait was drawn while degraded; recovery is checked at its
+		// end, so clearing the backend now does not shorten the wait
+		resetBackendDegraded()
+		<-time.After(time.Second)
+		synctest.Wait()
+		select {
+		case <-oob.calls:
+			t.Fatal("degraded wait collapsed onto the base interval without its jitter")
+		default:
+		}
+		<-time.After(250 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-oob.calls:
+		case <-done:
+			t.Fatal("sequence timed out after the degraded wait")
+		default:
+			t.Fatal("no request after the jittered degraded wait")
+		}
+		seq.Cancel()
+		<-done
+	})
+}
+
+// The rollover path waits on a pending contract; while the backend is
+// degraded that wait is capped at the base recovery interval, not the 30 s
+// degraded interval.
+func TestAstra39DegradedRolloverUsesRecoveryInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		resetBackendDegraded()
+		defer resetBackendDegraded()
+		backendFailures.Store(&backendFailureState{count: backendDegradedFailThreshold, stamp: time.Now().UnixNano()})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultClientSettingsNoNetworkEvents()
+		settings.EncryptionSettings.Mode = EncryptionModeOff
+		settings.SendBufferSettings.CreateContractTimeout = time.Minute
+		settings.SendBufferSettings.CreateContractRetryInterval = time.Second
+		settings.SendBufferSettings.CreateContractRetryJitter = 0
+		settings.SendBufferSettings.AckTimeout = time.Hour
+		oob := &recoveryProbeOob{calls: make(chan struct{}, 1)}
+		client := NewClient(ctx, NewId(), oob, settings)
+		defer client.Cancel()
+		buffer := NewSendBuffer(ctx, client, settings.SendBufferSettings)
+		seq := NewSendSequence(ctx, client, buffer, DestinationId(NewId()), MultiHopId{}, false, true, sequenceTlsRoleClient, false, settings.SendBufferSettings)
+		defer seq.Cancel()
+		seq.flightController = nil
+		rolloverBegan := make(chan struct{}, 1)
+		seq.sendBufferSettings.contractWaitStartedForTest = func() { rolloverBegan <- struct{}{} }
+		contract := newH1Contract(0, 200)
+		contract.effectiveTransferByteCount = 200
+		seq.sendContract = contract
+		seq.openSendContracts[contract.contractId] = contract
+		done := make(chan struct{})
+		go func() { defer close(done); seq.Run() }()
+		seq.packs <- &SendPack{Ctx: context.Background(), Frame: &protocol.Frame{}, MessageByteCount: 100, AckCallback: func(error) {}}
+		synctest.Wait()
+		select {
+		case <-rolloverBegan:
+		default:
+			t.Fatal("rollover never began")
+		}
+		// the rollover's first wait was drawn while degraded; clearing the
+		// backend now leaves that wait as it was
+		resetBackendDegraded()
+		<-time.After(time.Second)
+		synctest.Wait()
+		select {
+		case <-oob.calls:
+		default:
+			t.Fatal("rollover waited the degraded interval instead of the base recovery interval")
 		}
 		seq.Cancel()
 		<-done
