@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -322,6 +323,10 @@ func httpClientWithDialer(settings *DohSettings, dialContext DialContextFunction
 // origin when DohSettings.MaxConcurrentHttpRequests is 0 (upstream's floor).
 const defaultMaxConcurrentHttpRequests = 16
 
+// dohTlsSessionCacheCapacity bounds one DoH client's tls session tickets
+// (upstream's DohSettings.TlsSessionCacheCapacity default).
+const dohTlsSessionCacheCapacity = 16
+
 func maxConcurrentHttpRequests(settings *DohSettings) int {
 	if 0 < settings.MaxConcurrentHttpRequests {
 		return settings.MaxConcurrentHttpRequests
@@ -333,7 +338,10 @@ func maxConcurrentHttpRequests(settings *DohSettings) int {
 // uses the tun dialer (settings.DialContext); local DoH uses the host dialer.
 // Every https dial makes its own tls handshake, under the name the server's
 // operator serves DoH under (DohTlsServerName): net/http would hand an ip
-// addressed server no name at all, and verify it against the address.
+// addressed server no name at all, and verify it against the address. Where the
+// DoH verified-chain cache serves the client's tls configuration, each
+// handshake verifies the server's chain through it, for the name that handshake
+// carries (net_http_doh_tls.go).
 func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFunction, tlsNameCounts *dohTlsNameCounts) *http.Client {
 	// few of the dials that ended requests leave go on (net_http_doh_left_dials.go)
 	leftDials := &dohLeftDials{}
@@ -357,24 +365,25 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		// authorities, none of them to the platform's pinned roots
 		// (DefaultTlsConfig), which refused every default server. A host with
 		// no certificate store gets the built-in public roots (dohRootCAs).
-		//
-		// per-path TLS session resumption: a separate client session cache per
-		// remote/local path (upstream dohServerWarmStagger / resumption) lets the
-		// h2 connection reuse tickets without cross-path linkage. capacity 16
-		// matches upstream dohTlsSessionCacheCapacity.
 		tr.TLSClientConfig = &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			RootCAs:            dohRootCAs(),
-			ClientSessionCache: tls.NewLRUClientSessionCache(16),
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    dohRootCAs(),
 		}
-	} else {
-		// caller-supplied config (tests): still give it resumption unless it
-		// already set its own cache
-		if tr.TLSClientConfig.ClientSessionCache == nil {
-			c := tr.TLSClientConfig.Clone()
-			c.ClientSessionCache = tls.NewLRUClientSessionCache(16)
-			tr.TLSClientConfig = c
+	}
+	// per-path TLS session resumption: a separate client session cache per
+	// remote/local path lets the h2 connection reuse tickets without cross-path
+	// linkage. A caller's config that already has a cache keeps it, and Go's own
+	// verification.
+	var chainVerifier *dohTlsChainVerifier
+	if tr.TLSClientConfig.ClientSessionCache == nil {
+		c := tr.TLSClientConfig.Clone()
+		chainVerifier = newDohTlsChainVerifier(processDohTlsVerifiedChainCache, c, dohTlsSessionCacheCapacity, runtime.GOOS)
+		if chainVerifier != nil {
+			c.ClientSessionCache = chainVerifier.sessions
+		} else {
+			c.ClientSessionCache = tls.NewLRUClientSessionCache(dohTlsSessionCacheCapacity)
 		}
+		tr.TLSClientConfig = c
 	}
 	// most doh providers discontinued http1.1 late 2025; force h2 instead of the default
 	// h1->h2 autonegotiate, since that no longer works.
@@ -426,6 +435,9 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		handshake := func(attemptCtx context.Context, conn net.Conn, serverName string) (*tls.Conn, bool, error) {
 			config := tr.TLSClientConfig.Clone()
 			config.ServerName = serverName
+			if chainVerifier != nil {
+				chainVerifier.configureDial(config)
+			}
 			watch := &dohServerHelloWatch{Conn: conn}
 			tlsConn := tls.Client(watch, config)
 			if err := tlsConn.HandshakeContext(attemptCtx); err != nil {

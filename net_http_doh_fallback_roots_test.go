@@ -117,6 +117,15 @@ func TestDohRootsVerifyTheShippedResolvers(t *testing.T) {
 			t.Errorf("%s: %v", server.Url, err)
 		}
 	}
+	// the clients on them verify through the DoH verified-chain cache, under an
+	// identity of the pool's own
+	transport := httpClientWithSettings(DefaultDohSettings()).Transport.(*http.Transport)
+	if _, ok := transport.TLSClientConfig.ClientSessionCache.(*dohTlsSessionStore); !ok {
+		t.Error("the DoH verified-chain cache does not serve the built-in roots")
+	}
+	if identity, ok := processDohTlsVerifiedChainCache.rootPoolIdentity(roots); !ok || identity == dohTlsSystemRootPoolIdentity {
+		t.Errorf("the built-in roots verify under identity %d (registered %t)", identity, ok)
+	}
 	// the built-in roots are DoH's own: the platform stays pinned
 	if DefaultConnectSettings().TlsConfig.RootCAs.Equal(roots) {
 		t.Error("the platform connection took the DoH roots")

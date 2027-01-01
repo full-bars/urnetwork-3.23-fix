@@ -36,6 +36,9 @@ var dohRootCAs = sync.OnceValue(func() *x509.CertPool {
 			roots.AddCertWithConstraint(certificate, root.Constraint)
 		}
 	}
+	// this one pool serves every DoH client of the process, and nothing adds to
+	// it, so the clients verify through the DoH verified-chain cache
+	processDohTlsVerifiedChainCache.addRootPool(roots)
 	loggerOrDefault(nil).Infof("[doh]this host has no certificate store, secure DNS uses the built-in public roots")
 	return roots
 })
