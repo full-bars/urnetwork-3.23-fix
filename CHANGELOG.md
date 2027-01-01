@@ -8,7 +8,7 @@
 
 ### A second route to the platform api
 
-- **Api requests can go through the alt service.** Beside its other routes, the provider now tries two more: HTTP/3 on UDP 443 (`alt h3`) and the same carried in DNS packets on UDP 53 and 4053 (`alt whodis`). Both go to the space's `alt.` host and keep the api's host name for the certificate. Until a route through `alt.` has worked once, it waits for the other routes: it starts after 3 seconds without an answer, or at once when they have failed. The DNS route always waits in this way. This can help where TCP 443 is blocked or reset. The alt service was not tested from a live network for this release.
+- **Api requests can go through the alt service.** Beside its other routes, the provider now tries two more: HTTP/3 on UDP 443 (`alt h3`) and the same carried in DNS packets on UDP 53 and 4053 (`alt whodis`). Both go to the space's `alt.` host and keep the api's host name for the certificate. Until a route through `alt.` has worked once, it waits for the other routes: it starts after 3 seconds without an answer, or at once when they have failed. The DNS route always waits in this way. This can help where TCP 443 is blocked or reset. A test from one Linux host got answers on both routes. It was not tried on a blocked network.
 - **A proxy never uses these routes.** A proxy identity opens no UDP socket and looks up no `alt.` name.
 - **`URNETWORK_ALT=off` turns them off**, together with the alt host for the H3 and DNS carriers.
 - **With `platform_auth on`, checked hosts do not use the alt routes**, because those routes cannot run the server check.
