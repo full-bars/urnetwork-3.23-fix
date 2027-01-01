@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+### API requests
+
+- **A retried request sends its whole body.** When the provider tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
+
 ### Platform post-quantum check
 
 - **The provider checks the platform's own servers.** Each connection to `bringyour.com` or `ur.network` api and connect hosts is also checked against the pinned post-quantum roots. By default a failed check is counted and warned about (at most once per 10 minutes) and the connection goes on. `urnet-tools set platform-auth on` refuses a failed connection, also closing and dialing again the open connections that did not pass, and `off` skips the check. The check authenticates the server only: it gives no post-quantum confidentiality. The environment variable is `URNETWORK_PLATFORM_AUTH`. `urnet-tools status` shows the setting and the result, and `/metrics` adds `urnet_platform_auth_info` and `urnet_platform_auth_checks_total`. Custom api or connect urls are never checked. The default check also sends the platform a count of the check results. See `PLATFORM-AUTH.md`.

@@ -1633,6 +1633,35 @@ func (self *ClientStrategy) applyNetworkChangeWithLock() {
 	}
 }
 
+// Multi-route evaluation requires an independent body reader for every
+// attempt. Clone copies request metadata; GetBody resets consumed content.
+func cloneHttpRequestForAttempt(ctx context.Context, request *http.Request) (*http.Request, error) {
+	attemptRequest := request.Clone(ctx)
+	if request.Body == nil {
+		return attemptRequest, nil
+	}
+	if request.GetBody == nil {
+		return nil, fmt.Errorf("http request body is not replayable")
+	}
+	attemptBody, err := request.GetBody()
+	if err != nil {
+		return nil, fmt.Errorf("rebuild http request body: %w", err)
+	}
+	attemptRequest.Body = attemptBody
+	return attemptRequest, nil
+}
+
+// Rejects a body that cannot be rebuilt before any route consumes it.
+func validateHttpRequestForAttempts(request *http.Request) error {
+	if request == nil {
+		return fmt.Errorf("http request is nil")
+	}
+	if request.Body != nil && request.GetBody == nil {
+		return fmt.Errorf("http request body is not replayable")
+	}
+	return nil
+}
+
 // httpClientForDialer applies a pending path change before selecting a pool.
 func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Client {
 	self.mutex.Lock()
@@ -1642,6 +1671,13 @@ func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Clie
 }
 
 func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, error) {
+	if err := validateHttpRequestForAttempts(request); err != nil {
+		return nil, err
+	}
+	if request.Body != nil {
+		// each attempt reads its own copy
+		defer request.Body.Close()
+	}
 	logical := self.relayRequest()
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		logical.attempted(dialer)
@@ -1649,7 +1685,12 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
-		attemptRequest := timing.trace(handleCtx, request, startDial)
+		replay, err := cloneHttpRequestForAttempt(handleCtx, request)
+		if err != nil {
+			relayDone(err)
+			return &evalResult{err: err}
+		}
+		attemptRequest := timing.trace(handleCtx, replay, startDial)
 		// a PQ-on client asks the platform to prove itself (platform_auth.go)
 		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
@@ -1696,6 +1737,18 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 	return self.httpSerial(request, helloRequest, 0)
 }
 func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http.Request, requestTimeout time.Duration) (*httpResult, error) {
+	if err := validateHttpRequestForAttempts(request); err != nil {
+		return nil, err
+	}
+	if helloRequest != nil {
+		if err := validateHttpRequestForAttempts(helloRequest); err != nil {
+			return nil, err
+		}
+	}
+	if request.Body != nil {
+		// each attempt reads its own copy
+		defer request.Body.Close()
+	}
 	logical := self.relayRequest()
 	if helloRequest != nil && request.Context().Value(singlePostAttemptKey{}) == true && self.usesExtenderDirectory() {
 		helloRequest = helloRequest.Clone(helloRequest.Context())
@@ -1738,7 +1791,12 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 		startDial := time.Now()
 		timing := &dialTiming{}
-		attemptRequest := timing.trace(handleCtx, request, startDial)
+		replay, err := cloneHttpRequestForAttempt(handleCtx, request)
+		if err != nil {
+			relayDone(err)
+			return &evalResult{err: err}
+		}
+		attemptRequest := timing.trace(handleCtx, replay, startDial)
 		// a PQ-on client asks the platform to prove itself (platform_auth.go)
 		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
@@ -1784,7 +1842,12 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
-		attemptRequest := timing.trace(handleCtx, helloRequest, startDial)
+		replay, err := cloneHttpRequestForAttempt(handleCtx, helloRequest)
+		if err != nil {
+			relayDone(err)
+			return &evalResult{err: err}
+		}
+		attemptRequest := timing.trace(handleCtx, replay, startDial)
 		// a PQ-on client asks the platform to prove itself (platform_auth.go)
 		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
