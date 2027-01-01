@@ -423,6 +423,12 @@ func (self *p2pUdpBatchConn) writeDirect(
 	packet []byte,
 	address netip.AddrPort,
 ) (int, error) {
+	self.writeDeadlineLock.Lock()
+	deadline := self.writeDeadline
+	self.writeDeadlineLock.Unlock()
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
 	if self.connected {
 		// a connected socket has one peer and refuses WriteTo*
 		return self.UDPConn.Write(packet)
@@ -504,20 +510,24 @@ func (self *p2pUdpBatchConn) ReadFromUDPAddrPort(
 	return self.ReadFromAddrPort(packet)
 }
 
-// SetWriteDeadline applies to both enqueue backpressure and kernel writes.
+// SetWriteDeadline bounds how long a write waits for queue space, and a direct
+// write on the caller's side. It never reaches the socket: a socket write
+// deadline that passes fails every later write of the worker with
+// os.ErrDeadlineExceeded, and the worker ends the socket for good.
 func (self *p2pUdpBatchConn) SetWriteDeadline(deadline time.Time) error {
 	self.writeDeadlineLock.Lock()
 	self.writeDeadline = deadline
 	self.writeDeadlineLock.Unlock()
-	return self.UDPConn.SetWriteDeadline(deadline)
+	return nil
 }
 
-// SetDeadline updates the queue's write side and delegates both socket sides.
+// SetDeadline sets the queue's write side as SetWriteDeadline does, and the
+// socket's read side.
 func (self *p2pUdpBatchConn) SetDeadline(deadline time.Time) error {
 	self.writeDeadlineLock.Lock()
 	self.writeDeadline = deadline
 	self.writeDeadlineLock.Unlock()
-	return self.UDPConn.SetDeadline(deadline)
+	return self.UDPConn.SetReadDeadline(deadline)
 }
 
 // Close rejects future writes, closes the socket, and returns queued owners.
