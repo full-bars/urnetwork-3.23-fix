@@ -584,6 +584,22 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 - A dial whose tls configuration the Chrome hello cannot carry exactly keeps Go's hello even with `tls_hello on`, and logs nothing: a client certificate, an ECH configuration, a restricted cipher, group or version set, or an `h2` offer on a net/http before Go 1.27.
 - The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello go` (or `off`) is a real value, not a clear, so a box that was switched to Go's hello keeps it across a restart, even when its unit sets `URNETWORK_TLS_HELLO=chrome`. Only a socket `clear` returns it to the environment setting.
 
+## Platform server check (`platform_auth` key, `URNETWORK_PLATFORM_AUTH`)
+
+```text
+⚙️ [control] applied platform_auth=on (new connections; open ones keep going until they reconnect)
+⚠️ [platform-auth] check failed: host=api.bringyour.com reason=unavailable, connection kept (urnet-tools set platform-auth on refuses it)
+⚠️ [platform-auth] check failed: host=connect.bringyour.com reason=proof_signature, connection refused; 12 more since the last warning
+⚠️ [platform-auth] on does not cover the custom api url: its roots are not pinned
+⚠️ [platform-auth] the pinned roots did not parse, nothing is checked: <error>
+```
+
+- A failed check is warned about at most once per 10 minutes. The next warning says how many failures were not logged.
+- `connection kept` is the `default` setting. `connection refused` is `on`, and the dial also returns `the server did not prove itself post-quantum`.
+- `reason` is one of `unavailable` (no proof came), `malformed`, `unknown_certificate`, `unpinned_root`, `certificate_signature`, `expired`, `not_yet_valid`, `purpose`, `proof_signature` and `exporter_unavailable`.
+- `host=an api connection` is an HTTP/2 connection that got no proof in time, so no host name is at hand.
+- A successful check logs nothing. `urnet-tools status` and `/metrics` show the counts.
+
 ## Connection region and recovery (`connection_region` and `connection_recovery` keys)
 
 ```text

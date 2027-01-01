@@ -57,8 +57,18 @@ proof before its auth. There is no remote switch.
   policy (`net_key_exchange.go`) are not in this tree; the pinned protocol
   root purposes and format remain compatible.
 - `ConnectSettings.PlatformAuthPolicy` is nil by default and a nil policy
-  checks nothing. Provider binaries build connect strategies without a policy,
-  so they do not turn the check on; the sdk installs one for its stored spaces
-  and sets its PQ state from the space's post-quantum setting.
+  checks nothing. The sdk installs one for its stored spaces and sets its PQ
+  state from the space's post-quantum setting.
+- The provider installs one process default at start
+  (`SetDefaultPlatformAuthPolicy`, `provider/platform_auth.go`), so the direct
+  slot, every proxy slot and its own api requests carry it. `platform_auth`
+  sets its mode: `default` is `PlatformAuthModeLog`, which never refuses even
+  after `PlatformAuthRefuseFromRelease` is set, `on` is
+  `PlatformAuthModeEnforce`, and `off` makes the policy PQ-off.
+- The provider checks the hosts of its api and connect urls, and their `-v4`
+  and `-v6` forms, that are under `bringyour.com` or `ur.network`.
+- Not covered: `urnet-tools` commands that call the platform themselves
+  (`proxy doctor`, `sn status`), DoH, and, outside `on`, the provider's few plain http clients (wallet,
+  operator and token check requests).
 - The weak-connection fix keys followed api connections by a weak pointer so a
   closed connection is not retained, and clears a pushed-out order slot.

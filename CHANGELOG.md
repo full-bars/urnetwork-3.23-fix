@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+### Platform post-quantum check
+
+- **The provider checks the platform's own servers.** Each connection to `bringyour.com` or `ur.network` api and connect hosts is also checked against the pinned post-quantum roots. By default a failed check is counted and warned about (at most once per 10 minutes) and the connection goes on. `urnet-tools set platform-auth on` refuses a failed connection, and `off` skips the check. The environment variable is `URNETWORK_PLATFORM_AUTH`. `urnet-tools status` shows the setting and the result, and `/metrics` adds `urnet_platform_auth_info` and `urnet_platform_auth_checks_total`. Custom api or connect urls are never checked. The default check also sends the platform a count of the check results. See `PLATFORM-AUTH.md`.
 ### Held clients
 
 - **`urnet-tools proxy doctor` tests held proxies.** It tests held proxies (held by a cap or by the client limit) through the proxy itself: TCP connect, SOCKS5 handshake and auth, DNS through the proxy, and three small HTTP GETs with timing, about 3 KB per tested proxy. The report says which step failed and how many were tested. 20 or fewer held proxies are all tested; more are sampled at random across sources (10 percent, at least 20 and at most 50) and `--test-all` tests every one. `--dry-run` skips the tests; `--json` carries them in `held_tests`.
@@ -99,7 +102,7 @@
 
 ### Added
 
-- **The platform's post-quantum server check is available to PQ-on clients (log mode).** A client given a `PlatformAuthPolicy` asks the platform's api, WebSocket, H1+ and QUIC connections for a proof certified by the pinned ML-DSA-87 roots and checks it against that connection's TLS exporter. Outcomes are counted and reported, nothing is refused (`PlatformAuthRefuseFromRelease` is empty). Providers build no policy, so the check stays off there until one is installed. The pinned roots come from the owner's key ceremony. Followed api connections are keyed weakly, so a closed connection is not retained. See `PLATFORM-AUTH.md`.
+- **The platform's post-quantum server check is available to PQ-on clients (log mode).** A client given a `PlatformAuthPolicy` asks the platform's api, WebSocket, H1+ and QUIC connections for a proof certified by the pinned ML-DSA-87 roots and checks it against that connection's TLS exporter. Outcomes are counted and reported, nothing is refused (`PlatformAuthRefuseFromRelease` is empty). The provider setting is described under "Platform post-quantum check" above. The pinned roots come from the owner's key ceremony. Followed api connections are keyed weakly, so a closed connection is not retained. See `PLATFORM-AUTH.md`.
 
 - **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` ends a binding, and `provider fleet reset` accepts a changed coldkey or hotkey. A running provider asks the platform about its network at random times, at most every ten minutes.
 

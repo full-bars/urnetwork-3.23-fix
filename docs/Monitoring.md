@@ -337,6 +337,8 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 |---|---|---|---|
 | `urnet_info` | gauge | `version` | Always 1; carries the provider version |
 | `urnet_tls_hello_info` | gauge | `hello`, `chrome_version` | Always 1. `hello` is the mode the provider selected (`chrome` or `go`). Normal and resilient dials fall back to Go's hello for a configuration the Chrome hello cannot carry, and the direct health probe always uses Go's hello, so the gauge shows the setting and not the hello of every connection. `chrome_version` is the Chrome release the Chrome profile follows, which shows how old the profile is |
+| `urnet_platform_auth_info` | gauge | `mode` | Always 1. `mode` is the `platform_auth` setting: `default`, `on` or `off` |
+| `urnet_platform_auth_checks_total` | counter | `outcome` | Connections to the platform by the result of their post-quantum server check. `verified` passed. Every other outcome is a failed check, and `unavailable` means that no proof came |
 | `urnet_uptime_seconds` | gauge | | Uptime of the current provider process |
 | `urnet_process_start_time_seconds` | gauge | | Unix time the current provider process started |
 | `urnet_billable_bytes_total` | counter | `direction` | Observed billable bytes across proxies in this process |

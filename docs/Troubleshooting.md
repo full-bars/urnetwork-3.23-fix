@@ -319,6 +319,10 @@ The saved `dns_backup` setting cannot be read. The provider and `urnet-tools` th
 New connections present a Chrome TLS hello. A proxy, firewall or middlebox that mishandles a large hello can refuse it. Run `urnet-tools status` and read the `tls hello` row to see the mode in force. To return to Go's own hello without a restart, run `urnet-tools set tls-hello go`. Open connections keep the hello they made, and new ones follow the change. Setting `URNETWORK_TLS_HELLO=go` in the provider's environment also works, but it is read at startup, so restart the provider afterwards. A stored `tls-hello` setting wins over the environment value.
 
 
+### The platform server check fails
+
+`urnet-tools status` shows `platform-auth: ... FAILED` and the log has `[platform-auth] check failed`. With the `default` setting nothing is refused, and the provider works as before. With `on` the failed connections are refused. Run `urnet-tools set platform-auth default` to accept them again. The reason `unavailable` means that no proof came back, for example through a server front that ends TLS itself. The reasons `expired` and `not_yet_valid` usually mean that the host clock is wrong.
+
 ### Egress interface pin failures
 
 The provider has no setting that selects an egress interface. An embedding application can set one, and then a dial fails when the socket cannot be pinned.
