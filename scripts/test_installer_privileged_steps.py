@@ -836,13 +836,13 @@ loginctl() { [ "$1" != show-user ] || printf "yes\\n"; }
         host = Path(tmp) / "host"
         for directory in ("bin", "netfilter", "sysctl.d", "init.d"):
             (host / directory).mkdir(parents=True, exist_ok=True)
-        (host / "os-release").write_text("ID=debian\\n")
+        (host / "os-release").write_text("ID=debian\n")
         if openrc:
             (host / "init.d/urnetwork").touch()
 
         pkg_log = Path(tmp) / "pkg_mgr.log"
         for name in ("pacman", "apt-get", "dnf", "apk", "zypper"):
-            write_command(host / "bin", name, "printf '%%s %%s\\\\n' %s \"$*\" >> '%s'" % (name, pkg_log))
+            write_command(host / "bin", name, "printf '%%s %%s\\n' %s \"$*\" >> '%s'" % (name, pkg_log))
         # jq is present, so the optimizer has no dependency to install
         write_command(host / "bin", "jq", "exit 0")
         write_command(host / "bin", "sysctl", "exit 0")
@@ -945,6 +945,13 @@ mkdir -p "$actual_home/.config/systemd/user/urnetwork.service.d"
             self.assertEqual(result.returncode, 0)
             self.assertIn("Optimization applied successfully.", result.stdout)
             self.assertNotIn("Optimization completed with partial success", result.stdout)
+            # the Debian os-release fixture must reach the Debian ZRAM setup
+            zramswap = (Path(tmp) / "host" / "zramswap").read_text()
+            self.assertIn("ZRAM_SIZE=", zramswap)
+            self.assertIn("ZRAM_ALGORITHM=zstd", zramswap)
+            pkg_log_lines = (Path(tmp) / "pkg_mgr.log").read_text().splitlines()
+            self.assertIn("apt-get update", pkg_log_lines)
+            self.assertIn("apt-get install -y zram-tools", pkg_log_lines)
 
     def test_optimizer_reports_failure_on_linger_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
