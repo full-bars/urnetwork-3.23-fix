@@ -50,6 +50,16 @@ new TCP connection with `GET /platform-auth` before any credential and returns
 an `ErrPlatformAuthRefused` on a failure; a QUIC connection waits for the
 proof before its auth. There is no remote switch.
 
+The check proves who the server is. It does not require or look at the key
+exchange group, so it gives no post-quantum confidentiality: a connection with
+a classical key exchange can be `verified`.
+
+When refusing turns on while a client runs (`platform_auth` set to `on`), each
+dialer replaces its pooled API client, and each platform transport closes a
+session that did not pass the check and dials it again. A dial or request
+already in flight at that moment finishes as it started. A redirect from a
+checked host to an unchecked one is refused.
+
 ## Status in this tree
 
 - The connection check is present. The G6/G8 key-history and extender-directory
@@ -67,8 +77,13 @@ proof before its auth. There is no remote switch.
   `PlatformAuthModeEnforce`, and `off` makes the policy PQ-off.
 - The provider checks the hosts of its api and connect urls, and their `-v4`
   and `-v6` forms, that are under `bringyour.com` or `ur.network`.
-- Not covered: `urnet-tools` commands that call the platform themselves
-  (`proxy doctor`, `sn status`), DoH, and, outside `on`, the provider's few plain http clients (wallet,
-  operator and token check requests).
+- `urnet-tools proxy doctor` and `sn status` refuse under `on`. They read the
+  stored or queued setting, or `URNETWORK_PLATFORM_AUTH` from their own
+  environment. They do not see a value set only in the provider service's
+  environment, and in `default` they check nothing.
+- A claim daemon reads the setting at start and needs a restart to follow it.
+- Not covered: DoH, `http://` and `ws://` urls (no TLS), and, outside `on`, the
+  provider's few plain http clients (wallet, operator and token check
+  requests).
 - The weak-connection fix keys followed api connections by a weak pointer so a
   closed connection is not retained, and clears a pushed-out order slot.

@@ -587,11 +587,15 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 ## Platform server check (`platform_auth` key, `URNETWORK_PLATFORM_AUTH`)
 
 ```text
-⚙️ [control] applied platform_auth=on (new connections; open ones keep going until they reconnect)
-⚠️ [platform-auth] check failed: host=api.bringyour.com reason=unavailable, connection kept (urnet-tools set platform-auth on refuses it)
+⚙️ [control] applied platform_auth=on (connections that did not pass the check are closed and dialed again, and refused while they fail it; claim daemons read the setting at start, so restart claim daemons)
+⚙️ [control] applied platform_auth=default (new connections; open ones keep going until they reconnect)
+[t]platform auth: closing an unchecked connection for re-dial
+⚠️ [platform-auth] check failed: host=api.bringyour.com reason=unavailable, connection kept (urnet-tools set platform-auth on closes unchecked connections and refuses each one that fails when it dials again; restart claim daemons so they follow)
 ⚠️ [platform-auth] check failed: host=connect.bringyour.com reason=proof_signature, connection refused; 12 more since the last warning
 ⚠️ [platform-auth] on does not cover the custom api url: its roots are not pinned
 ⚠️ [platform-auth] the pinned roots did not parse, nothing is checked: <error>
+⚠️ [platform-auth] provider_state.json could not be read, so a stored platform_auth is not used and the check runs as <value>: <error>
+⚠️ [platform-auth] URNETWORK_PLATFORM_AUTH="<env>" is not default, on or off; the check runs as <value>
 ```
 
 - A failed check is warned about at most once per 10 minutes. The next warning says how many failures were not logged.
