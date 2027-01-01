@@ -1,0 +1,103 @@
+//go:build linux && !js
+
+// Linux sends a ready WebRTC UDP burst with sendmmsg.
+package connect
+
+import (
+	"net"
+
+	"github.com/pion/transport/v5"
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
+)
+
+// p2pUdpBatchWriterLinux retains reusable message and address storage.
+type p2pUdpBatchWriterLinux struct {
+	connection4 *ipv4.PacketConn
+	connection6 *ipv6.PacketConn
+	buffers     [][][]byte
+	messages4   []ipv4.Message
+	messages6   []ipv6.Message
+	addresses   []net.UDPAddr
+	// connected sends every message to the socket's one peer, with an empty
+	// destination: sendmmsg keeps the connected peer only when the message
+	// names no address.
+	connected bool
+}
+
+// newP2pUdpBatchWriter selects the address family once per socket.
+func newP2pUdpBatchWriter(
+	connection transport.UDPConn,
+	network string,
+	batchSize int,
+	connected bool,
+) p2pUdpBatchWriter {
+	udpConnection, ok := connection.(*net.UDPConn)
+	if !ok {
+		return &p2pUdpBatchWriterFallback{connection: connection, connected: connected}
+	}
+	writer := &p2pUdpBatchWriterLinux{
+		buffers:   make([][][]byte, batchSize),
+		addresses: make([]net.UDPAddr, batchSize),
+		connected: connected,
+	}
+	for writeIndex := range batchSize {
+		writer.buffers[writeIndex] = make([][]byte, 1)
+	}
+	if network == "udp6" {
+		writer.connection6 = ipv6.NewPacketConn(udpConnection)
+		writer.messages6 = make([]ipv6.Message, batchSize)
+		for writeIndex := range batchSize {
+			writer.messages6[writeIndex].Buffers = writer.buffers[writeIndex]
+		}
+	} else {
+		writer.connection4 = ipv4.NewPacketConn(udpConnection)
+		writer.messages4 = make([]ipv4.Message, batchSize)
+		for writeIndex := range batchSize {
+			writer.messages4[writeIndex].Buffers = writer.buffers[writeIndex]
+		}
+	}
+	return writer
+}
+
+// writeBatch fills fixed iovecs and handles partial sendmmsg progress.
+func (self *p2pUdpBatchWriterLinux) writeBatch(
+	writes []p2pUdpQueuedWrite,
+) (int, error) {
+	for writeIndex, write := range writes {
+		self.buffers[writeIndex][0] = write.packet
+		if self.connected {
+			continue
+		}
+		address := write.address
+		self.addresses[writeIndex] = *net.UDPAddrFromAddrPort(address)
+		if self.connection6 != nil {
+			self.messages6[writeIndex].Addr = &self.addresses[writeIndex]
+		} else {
+			self.messages4[writeIndex].Addr = &self.addresses[writeIndex]
+		}
+	}
+	defer func() {
+		for writeIndex := range len(writes) {
+			self.buffers[writeIndex][0] = nil
+			if self.connection6 != nil {
+				self.messages6[writeIndex].Addr = nil
+			} else {
+				self.messages4[writeIndex].Addr = nil
+			}
+		}
+	}()
+
+	return writeP2pUdpBatch(len(writes), func(writtenCount int) (int, error) {
+		if self.connection6 != nil {
+			return self.connection6.WriteBatch(
+				self.messages6[writtenCount:len(writes)],
+				0,
+			)
+		}
+		return self.connection4.WriteBatch(
+			self.messages4[writtenCount:len(writes)],
+			0,
+		)
+	})
+}

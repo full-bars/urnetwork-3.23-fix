@@ -512,6 +512,14 @@ type WebRtcSettings struct {
 	// receive buffer of every ICE UDP socket (clamped to rmem_max/wmem_max).
 	UdpSocketBufferByteCount ByteCount
 
+	// DatagramFastPathWriteQueueSize and DatagramFastPathWriteBatchSize, when
+	// both positive, put a queue in front of every ICE UDP socket and write what
+	// has gathered with one sendmmsg call on Linux. Only RTP datagrams are
+	// queued, so the zero default costs nothing until the native fast path
+	// (upstream transport_p2p_fast.go) sends them. Upstream uses 256 and 64.
+	DatagramFastPathWriteQueueSize int
+	DatagramFastPathWriteBatchSize int
+
 	// StunGatherTimeout, when positive, bounds ICE server gathering: it is
 	// passed to Pion's SettingEngine.SetSTUNGatherTimeout and used as the
 	// operation timeout of the per-peer ICE name resolver
