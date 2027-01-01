@@ -310,6 +310,8 @@ func DefaultConnectSettings() *ConnectSettings {
 		panic(err)
 	}
 	return &ConnectSettings{
+		PlatformAuthPolicy: defaultPlatformAuthPolicy.Load(),
+
 		RequestTimeout:   15 * time.Second,
 		ConnectTimeout:   15 * time.Second,
 		TlsTimeout:       15 * time.Second,

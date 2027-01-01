@@ -29,6 +29,7 @@ package connect
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -277,6 +278,47 @@ func (self *PlatformAuthPolicy) checkH1Dial(ctx context.Context, address string,
 		return nil, err
 	}
 	return conn, nil
+}
+
+// GuardHttpTransport makes a plain http client of the platform check its new
+// connections before it sends a byte, while the policy refuses the host of
+// endpointUrl. Otherwise transport is left as it is. The guarded transport
+// speaks http/1.1 and uses no env proxy, as the strategy dialers do: net/http
+// makes its own tls through a proxy, which nothing here could check.
+func (self *PlatformAuthPolicy) GuardHttpTransport(endpointUrl string, transport *http.Transport) {
+	parsedUrl, err := url.Parse(endpointUrl)
+	if err != nil || transport == nil || !self.Refuses(parsedUrl.Hostname()) {
+		return
+	}
+	dialContext := transport.DialContext
+	if dialContext == nil {
+		dialContext = (&net.Dialer{}).DialContext
+	}
+	tlsConfig := transport.TLSClientConfig
+	transport.Proxy = nil
+	transport.ForceAttemptHTTP2 = false
+	transport.DialTLSContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		serverName, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		config := &tls.Config{}
+		if tlsConfig != nil {
+			config = tlsConfig.Clone()
+		}
+		config.ServerName = serverName
+		config.NextProtos = []string{"http/1.1"}
+		rawConn, err := dialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		conn := tls.Client(rawConn, config)
+		if err := conn.HandshakeContext(ctx); err != nil {
+			rawConn.Close()
+			return nil, err
+		}
+		return self.checkH1Dial(ctx, address, conn)
+	}
 }
 
 // Asks for a proof on a new tcp connection before anything else is sent on

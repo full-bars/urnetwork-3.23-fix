@@ -118,6 +118,29 @@ func (self *PlatformAuthRefusal) Is(target error) bool {
 	return target == ErrPlatformAuthRefused
 }
 
+// What a PQ-on policy does with a failed check (SetMode).
+type PlatformAuthMode int32
+
+const (
+	// refusing is held by RefuseFromRelease, the default of a policy
+	PlatformAuthModeRelease PlatformAuthMode = iota
+	// a failed check is counted and never refused, whatever RefuseFromRelease
+	// says
+	PlatformAuthModeLog
+	// a failed check refuses its connection, whatever the app's release is
+	PlatformAuthModeEnforce
+)
+
+// The policy every DefaultConnectSettings made from now on carries.
+var defaultPlatformAuthPolicy atomic.Pointer[PlatformAuthPolicy]
+
+// SetDefaultPlatformAuthPolicy sets the policy of every DefaultConnectSettings
+// made after the call, so a process that sets it at start checks each of its
+// strategies. Nil, the initial value, sets none.
+func SetDefaultPlatformAuthPolicy(policy *PlatformAuthPolicy) {
+	defaultPlatformAuthPolicy.Store(policy)
+}
+
 func DefaultPlatformAuthSettings() *PlatformAuthSettings {
 	return &PlatformAuthSettings{
 		ClockSkew:                10 * time.Minute,
@@ -179,6 +202,10 @@ type PlatformAuthPolicy struct {
 	now func() time.Time
 
 	postQuantum atomic.Bool
+	// a PlatformAuthMode
+	mode atomic.Int32
+	// see SetOutcomeObserver
+	outcomeObserver atomic.Pointer[func(serverName string, outcome string)]
 
 	// tests only: sees every counted outcome, after it is counted
 	noteObserverForTest func(serverName string, outcome string)
@@ -261,13 +288,43 @@ func (self *PlatformAuthPolicy) Applies(host string) bool {
 	return ok
 }
 
-// Whether a failed check refuses its connection: a PQ-on client whose release
-// is at or after RefuseFromRelease.
+// SetMode sets what a failed check does. It applies to connections dialed
+// after the call.
+func (self *PlatformAuthPolicy) SetMode(mode PlatformAuthMode) {
+	if self == nil {
+		return
+	}
+	self.mode.Store(int32(mode))
+}
+
+// Whether a failed check refuses its connection: a PQ-on client in enforce
+// mode, or in release mode with an app release at or after RefuseFromRelease.
 func (self *PlatformAuthPolicy) refuses() bool {
 	if self == nil || !self.postQuantum.Load() {
 		return false
 	}
+	switch PlatformAuthMode(self.mode.Load()) {
+	case PlatformAuthModeEnforce:
+		return true
+	case PlatformAuthModeLog:
+		return false
+	}
 	return platformAuthReleaseAtLeast(self.appVersion, self.settings.RefuseFromRelease)
+}
+
+// Whether the policy refuses a failed check of a connection to host now.
+func (self *PlatformAuthPolicy) Refuses(host string) bool {
+	return self.Applies(host) && self.refuses()
+}
+
+// SetOutcomeObserver calls observer with each outcome the policy counts from
+// now on. serverName is empty for an h2 connection counted unavailable after
+// its grace. observer runs on the dial or request path, so it must be quick.
+func (self *PlatformAuthPolicy) SetOutcomeObserver(observer func(serverName string, outcome string)) {
+	if self == nil {
+		return
+	}
+	self.outcomeObserver.Store(&observer)
 }
 
 // Whether release (yyyy.m.d, anything after a '-' or '+' ignored) is at or
@@ -337,6 +394,9 @@ func (self *PlatformAuthPolicy) note(serverName string, outcome string) error {
 		self.outcomes[outcome] += 1
 		self.unreported[outcome] += 1
 	}()
+	if observer := self.outcomeObserver.Load(); observer != nil && *observer != nil {
+		(*observer)(serverName, outcome)
+	}
 	if self.noteObserverForTest != nil {
 		self.noteObserverForTest(serverName, outcome)
 	}
