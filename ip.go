@@ -3148,9 +3148,12 @@ func (self *TcpSequence) Run() {
 		// must not keep the flow's buffers for a timeout each.
 		var owedEndTime time.Time
 		sendQueued := func(packet []byte) {
-			if self.ctx.Err() == nil || !closeOwed.Load() {
-				// drops the packet once the flow is canceled
+			if self.ctx.Err() == nil {
 				receiveRetained(packet)
+				return
+			}
+			if !closeOwed.Load() {
+				MessagePoolReturn(packet)
 				return
 			}
 			if owedEndTime.IsZero() {
@@ -3159,7 +3162,10 @@ func (self *TcpSequence) Run() {
 				MessagePoolReturn(packet)
 				return
 			}
-			receive(packet)
+			deadlineCtx, cancel := context.WithDeadline(context.Background(), owedEndTime)
+			self.replyKey.deliver(oneShotReturnContext{deadlineCtx}, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
+			cancel()
+			MessagePoolReturn(packet)
 		}
 
 		defer func() {
@@ -4131,7 +4137,23 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 	// this flow, never on a shared receive callback, so the wait slows only
 	// what this flow returns. A wait that the client's close ends sends
 	// nothing, as a canceled send does.
-	if self.settings != nil && !self.settings.ShareLimiter.Wait(self.client.Ctx(), ByteCount(len(packet))) {
+	limiterCtx, cancelLimiter := context.WithCancel(self.client.Ctx())
+	defer cancelLimiter()
+	if retryCtx != nil {
+		stop := context.AfterFunc(retryCtx, cancelLimiter)
+		defer stop()
+		if retryCtx.Err() != nil {
+			return
+		}
+	}
+	if self.returnCtx != nil {
+		stop := context.AfterFunc(self.returnCtx, cancelLimiter)
+		defer stop()
+		if self.returnCtx.Err() != nil {
+			return
+		}
+	}
+	if self.settings != nil && !self.settings.ShareLimiter.Wait(limiterCtx, ByteCount(len(packet))) {
 		return
 	}
 
@@ -4201,6 +4223,10 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 // or can send the packet again. retryCtx is not given to the send itself,
 // because a send canceled that way takes down the send sequence that every flow
 // of the client shares.
+// oneShotReturnContext bounds limiter admission for an owed close while
+// preserving the close drain's single send attempt per packet.
+type oneShotReturnContext struct{ context.Context }
+
 func (self *RemoteUserNatProvider) retryReturnSend(retryCtx context.Context, send func() bool) bool {
 	retryTimeout := self.settings.ReturnSendRetryTimeout
 	if retryTimeout <= 0 {
@@ -4222,7 +4248,8 @@ func (self *RemoteUserNatProvider) retryReturnSend(retryCtx context.Context, sen
 		if send() {
 			return true
 		}
-		if retryCtx == nil {
+		_, oneShot := retryCtx.(oneShotReturnContext)
+		if retryCtx == nil || oneShot {
 			return false
 		}
 		select {

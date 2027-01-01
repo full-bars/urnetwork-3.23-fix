@@ -81,7 +81,8 @@ type returnRefusedFixture struct {
 	// when a return of any flow last came back from the provider
 	lastReturnTime time.Time
 	// configures the next flow's origin before it runs
-	origin func(*returnRefusedConn)
+	origin     func(*returnRefusedConn)
+	bufferSize int
 }
 
 // A real TCP flow that returns through a real provider to a client that has no
@@ -127,6 +128,9 @@ func (self *returnRefusedFixture) start(t *testing.T, ctx context.Context, sourc
 		self.origin(conn)
 	}
 	settings := DefaultTcpBufferSettings()
+	if self.bufferSize > 0 {
+		settings.SequenceBufferSize = self.bufferSize
+	}
 	settings.Log = NewNoopLogger()
 	settings.DialContextSettings = &DialContextSettings{
 		DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil },
