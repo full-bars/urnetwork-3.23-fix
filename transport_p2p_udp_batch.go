@@ -260,6 +260,9 @@ func (self *p2pUdpBatchConn) run() {
 	room := NewDatagramRoomLimit(
 		func(datagram []byte, destination netip.AddrPort) error {
 			_, err := self.writeBatch([]p2pUdpQueuedWrite{{packet: datagram, address: destination}})
+			if err != nil && !datagramWriteFoundNoRoom(err) && !datagramWriteEndedSocket(err) {
+				return nil // this datagram failed, but the socket is still usable
+			}
 			return err
 		},
 		func(err error) {
