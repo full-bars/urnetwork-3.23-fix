@@ -320,6 +320,15 @@
 - **A macOS update no longer attempts a zero downtime hot swap.** Under launchd the successor was killed when the old process exited, after the update had reported success. The update now declines the handoff and says the provider must be restarted manually after the binary is replaced.
 - **A FreeBSD update uses a service restart instead of a zero downtime hot swap.** The provider runs under daemon(8), which owns the pidfile and the log redirection and does not track the successor, so the update declines the handoff.
 - **The Windows autostart task has no time limit, does not stop on battery and restarts after a failure.** When autostart is turned on, the task is exported, given these settings and imported again. If the XML cannot be read in a known encoding or its command would change, the task that was created stays as it was. Turn autostart on again to update an existing task.
+- **A DNS-over-HTTPS lookup no longer stays registered after it ends.** The cache kept a reference to every lookup until the provider stopped. Each lookup now removes its reference when it ends (`net_http_doh.go`).
+- **A proxy keeps its login when one of its auth keys becomes null.** A proxy can take its login from more than one auth key. `proxy.state` now records every key name behind the login in use. Removing one key no longer stops a healthy proxy. A removed account at the same gateway address still stops.
+- **Every gossip resource limit has a value.** An omitted, zero or negative limit used to mean no limit. Each bound is filled from the role's default, and each connection has a memory cap.
+- **The extender's WebRTC carrier logs only errors from the WebRTC library.** Debug detail had shown client candidate addresses in the operator log.
+- **A piped secret reaches `urnet-tools` under sudo.** The login user read the piped input before sudo re-ran the command, so the secret was empty. The command now elevates first and keeps the input.
+- **The direct slot keeps using the private extender.** With a private extender set, the direct slot and its token refresh no longer reach the platform directly.
+- **A bad private extender file stops the direct slot.** Before, the error was logged and ignored. The direct slot and the token refresh refuse to start, and `urnet-tools status` shows the configuration error.
+- **Last-resort dial routes wait 3 seconds.** They start after the main routes, unless every main route fails first. On a network where a last-resort route already won, they start at once. A network change resets this.
+- **The provider log prints `avg_util=n/a` when no contract was acquired.** Before, it printed `avg_util=0%`, which read as zero use.
 
 ### Changed
 
