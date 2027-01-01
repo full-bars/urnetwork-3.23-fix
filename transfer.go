@@ -4069,8 +4069,8 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 				self.sendBufferSettings.CreateContractRetryJitter,
 				self.sendBufferSettings.contractRetryDrawForTest,
 			)
-			if skipped {
-				wait = min(wait, self.sendBufferSettings.CreateContractRetryInterval)
+			if base := self.sendBufferSettings.CreateContractRetryInterval; skipped && base > 0 {
+				wait = min(wait, base)
 			}
 			if traceNextContract(min(timeout, wait)) {
 				return true
