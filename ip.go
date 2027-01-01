@@ -2648,6 +2648,8 @@ type TcpSequence struct {
 	receiveTransferCallback receiveTransferPacketFunction
 	replyKey                flowReplyKey
 
+	returnState tcpReturnState
+
 	ConnectionState
 }
 
@@ -2833,8 +2835,9 @@ func (self *TcpSequence) Run() {
 	// This TCP never resends, so a refused packet is offered again until the
 	// flow ends. That blocks, so only the flow's own senders use it, never this
 	// loop, which must keep reading the source to end an idle flow.
+	var retainedCtx context.Context = tcpReturnContext{self.ctx, self}
 	receiveRetained := func(packet []byte) {
-		self.replyKey.deliver(self.ctx, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
+		self.replyKey.deliver(retainedCtx, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 		MessagePoolReturn(packet)
 	}
 
@@ -3012,6 +3015,8 @@ func (self *TcpSequence) Run() {
 
 	receiveAckCond := sync.NewCond(&self.mutex)
 	ackCond := sync.NewCond(&self.mutex)
+	// runs after the cancel below
+	defer self.resetLostReturns()
 	defer func() {
 		// cancel before waking the waiters. One that sees a live flow waits
 		// again, and nothing would wake it a second time.
@@ -3833,6 +3838,10 @@ func (self *ConnectionState) FinAck() ([]byte, error) {
 	return packet, nil
 }
 func (self *ConnectionState) RstAck() ([]byte, error) {
+	return self.rstAckAt(self.receiveSeq)
+}
+
+func (self *ConnectionState) rstAckAt(seq uint32) ([]byte, error) {
 	var ipHeaderByteCount int
 	switch self.ipVersion {
 	case 4:
@@ -3850,7 +3859,7 @@ func (self *ConnectionState) RstAck() ([]byte, error) {
 	}
 
 	flags := tcpFlagRst | tcpFlagAck
-	writeTcpHeader(packet[ipHeaderByteCount:], uint16(self.destinationPort), uint16(self.sourcePort), self.receiveSeq, self.sendSeq, flags, self.encodedWindowSize(), nil)
+	writeTcpHeader(packet[ipHeaderByteCount:], uint16(self.destinationPort), uint16(self.sourcePort), seq, self.sendSeq, flags, self.encodedWindowSize(), nil)
 
 	tcpBytes := packet[ipHeaderByteCount : ipHeaderByteCount+TcpHeaderSizeWithoutExtensions]
 	checksum := transportChecksum(ipProtocolNumberTcp, self.destinationIp, self.sourceIp, tcpBytes)
@@ -4184,13 +4193,19 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 	if ipPath.Protocol == IpProtocolTcp {
 		opts = append(opts, RetainAfterAckTimeout())
 	}
+	// A TCP return the queue accepts and later gives up ends its flow
+	// (ip_tcp_return_lost.go).
+	ack, refused := self.returnAckCallback(retryCtx, packet)
+	if ack == nil {
+		ack = func(err error) {}
+	}
 	// note udp is sent with ack because because otherwise the delivery reliability will mulitply with the egress
 	send := func() bool {
 		// ack := make(chan error)
 		sent := self.client.SendWithTimeout(
 			frame,
 			source.Reverse(),
-			func(err error) {},
+			ack,
 			self.settings.WriteTimeout,
 			opts...,
 		)
@@ -4215,6 +4230,9 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 		// A refused send leaves the frame bytes here, the read-only share on
 		// the raw path and the marshaled copy otherwise.
 		MessagePoolReturn(frame.MessageBytes)
+		if refused != nil {
+			refused(errors.New("Return refused."))
+		}
 	}
 
 }
