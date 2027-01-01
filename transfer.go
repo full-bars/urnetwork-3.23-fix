@@ -1930,7 +1930,9 @@ type SendBufferSettings struct {
 	CreateContractRetryMaxInterval time.Duration
 	// Each retry wait is drawn around its interval by this fraction, so
 	// sequences refused together do not ask again together.
-	CreateContractRetryJitter float64
+	CreateContractRetryJitter  float64
+	contractRetryDrawForTest   func(int64) int64
+	contractWaitStartedForTest func()
 
 	// resend timeout is the initial time between successive send attempts. Does linear backoff
 	MinResendInterval           time.Duration
@@ -3353,8 +3355,14 @@ func (self *SendSequence) Run() {
 			panic(r)
 		}
 	}()
+	ackWindow := newSequenceAckWindow()
+	var ackDone chan struct{}
 	defer func() {
 		self.cancel()
+		if ackDone != nil {
+			<-ackDone
+			self.applyAckWindow(ackWindow)
+		}
 
 		// drain the buffer first: unack() below corrects openSendContracts'
 		// unackedByteCount for undelivered items, and CloseContract must see
@@ -3437,8 +3445,9 @@ func (self *SendSequence) Run() {
 		}
 	}()
 
-	ackWindow := newSequenceAckWindow()
+	ackDone = make(chan struct{})
 	go HandleError(func() {
+		defer close(ackDone)
 		defer self.cancel()
 
 		for {
@@ -3872,6 +3881,9 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 	}
 
 	createContract := func() bool {
+		if self.sendBufferSettings.contractWaitStartedForTest != nil {
+			self.sendBufferSettings.contractWaitStartedForTest()
+		}
 		// the max overhead of the pack frame
 		// this is needed because the size of the contract pack is counted against the contract
 		// maxContractMessageByteCount := ByteCount(256)
@@ -4035,7 +4047,8 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 
 			// async queue up the next contract; skip when backend is degraded
 			// to avoid launching goroutines against a dead API
-			if !isBackendDegraded() {
+			skipped := isBackendDegraded()
+			if !skipped {
 				contractKey := ContractKey{
 					Destination:         self.destination,
 					IntermediaryIds:     self.intermediaryIds,
@@ -4054,8 +4067,11 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 			wait := jitterContractRetryWait(
 				retryInterval(),
 				self.sendBufferSettings.CreateContractRetryJitter,
-				nil,
+				self.sendBufferSettings.contractRetryDrawForTest,
 			)
+			if skipped {
+				wait = min(wait, self.sendBufferSettings.CreateContractRetryInterval)
+			}
 			if traceNextContract(min(timeout, wait)) {
 				return true
 			}
@@ -4508,6 +4524,16 @@ func (self *SendSequence) setTag(item *sendItem) ([]byte, error) {
 // receiveAck applies an ack for `messageId` to the sequence's resend queue.
 // A selective ack defers the item's retransmission, on the assumption that
 // the receiver holds the message.
+func (self *SendSequence) applyAckWindow(window *sequenceAckWindow) {
+	snapshot := window.Snapshot(true)
+	if snapshot.ackUpdateCount > 0 {
+		self.receiveAck(snapshot.headAck.messageId, false, snapshot.headAck.tag)
+	}
+	for id, ack := range snapshot.selectiveAcks {
+		self.receiveAck(id, true, ack.tag)
+	}
+}
+
 func (self *SendSequence) receiveAck(messageId Id, selective bool, tag *protocol.Tag) {
 	item := self.resendQueue.GetByMessageId(messageId)
 	if item == nil {
