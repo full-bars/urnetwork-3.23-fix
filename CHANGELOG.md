@@ -4,6 +4,9 @@
 
 ## [v3.23.0-fix.39.0] - 2027-01-01
 
+- Settle accepted acknowledgements before closing a send sequence.
+- Keep a usable UDP socket open when a retried packet fails.
+
 
 ### Provider traffic
 
