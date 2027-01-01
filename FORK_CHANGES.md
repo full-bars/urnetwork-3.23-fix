@@ -27,11 +27,36 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 | Node identity on the dashboard | Hostname only | `rename` sets the display label and `show-ip` appends the public IP, both without a restart |
 | Multi-provider boxes | One provider per host, no targeting | One provider per OS user, with `providers` / `providers --all` inventory and cross-user `sudo` self-elevation |
 | Session migration | None | `session save` / `session load` exports identity + proxy state as an encrypted bundle for cross-machine transfer |
+| Platform server authentication | WebPKI only | Also a post-quantum proof from pinned roots. It warns by default, and `platform-auth on` refuses a failed check |
+| Censored networks | None | Optional connection region (DoH only) and relay recovery for API requests, both off by default |
 | Subnet 25 telemetry | None | `sn-status` shows Subnet 25 status. See [Bittensor Operations](docs/Bittensor-Operations.md) for wallet consent and head-tier guidance. |
 | Subnet 25 claims | `--provider-jwt` or `--legacy-coldkey` | `provider claim` takes an explicit client credential (`--store-client`, `--provider-jwt` or `--legacy-coldkey`), and a failed renewal no longer replaces a client identity |
 | Bittensor command families | `provider fleet`, `provider wallet hotkey`, `provider claim-daemon` and `claim-daemon-v2`, `provider operators` and `provide --all-operators` | The same families, plus `provider head-status` (read-only head-tier check in plain words). See `docs/Bittensor-Operations.md` and `docs/Bittensor-Fleet.md` |
 | Memory-thrash recovery | None | Swap-thrash watchdog with a supervised exit-75 restart (systemd, OpenRC and containers all restart it, and self-heal is the one switch) |
 | Windows operations | A sign-in startup service, with no `urnet-tools` | `urnet-tools` runs natively on Windows: no `tail`, `sudo` or WSL, and its log follower survives rotation |
+
+---
+
+## Platform post-quantum server check (2026-12-31)
+
+- Connections to the platform's api and connect hosts under `bringyour.com` and `ur.network` ask for a proof signed by a server key that the pinned ML-DSA-87 roots certified, bound to the TLS exporter (`platform_auth*.go`, `protocol/platform_auth.go`). It is added beside the WebPKI check.
+- The provider setting `platform_auth` is `default` (log only), `on` (refuse) or `off` (`provider/platform_auth.go`). `default` stays log only even when a later release string enables refusal in the library.
+- Keep the protocol format and the golden vectors compatible in a sync. The key-history and extender-directory signature checks are not in this tree. See `PLATFORM-AUTH.md`.
+
+---
+
+## Connection region, relay recovery and request retries (2026-12-31)
+
+- `connection_region` (`cn`, `ir`, `kz`, `ru`, off by default) looks up the platform's names over DoH only, with no plain DNS fallback (`provider/connection_region.go`). An unreadable value never reads as off.
+- `connection_recovery` (off by default) lets sign-in and API requests use an extender relay when the direct connection fails (`provider/connection_recovery.go`). Platform transports, proxy slots and the extender activation never use it.
+- Every retry of an API request reads its own copy of the body, and a DoH lookup leaves the cache lifetime when it ends.
+
+---
+
+## Root runs its own copy of urnet-tools (2026-12-31)
+
+- `/usr/local/bin/urnet-tools`, `urtop` and `urlogs` are launchers. Root runs `/usr/local/libexec/urnetwork/urnet-tools`, and the account runs the copy in its install directory (`internal/urnettools/root_tool_unix.go`).
+- A root update writes the account's files with the account's rights. See `docs/root-safety.md`.
 
 ---
 
@@ -99,6 +124,13 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 - Retention rows (`RETAIN`) go to `proxy_retention.log` (rotated to `.1` at 20 MB, one generation kept). `proxy_health.log` keeps only health transitions, so retention telemetry cannot rotate dead or recovered history away.
 
 **How to Identify in New Upstream**: search for `proxyRetentionLogPath` and `retain_ack held=`.
+
+---
+
+## Recovery of removed clients (2026-12-27)
+
+- A running slot recovers a client removed on the platform without a restart (`provider/identity_recovery.go`). It renews the same ID first, asks twice before it replaces a saved login, and paces replacements across restarts.
+- `identity-self-heal off` disables replacement. Keep any doubt on the side of the saved login in a sync.
 
 ---
 
@@ -227,6 +259,14 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 - The Chrome TLS hello is the default for the library too: an empty setting and an unset gate select it, and `go` turns it off.
 
 **How to Identify in New Upstream**: `remoteIceCandidateAllowed`, `trustNetworkPeer`, `keepAliveAck`, `TlsClientHelloFingerprintChrome` in `DefaultConnectSettings`.
+
+---
+
+## Linux system service, diagnostics history and flow limits (2026-12-15)
+
+- The Linux installer can set up a system service that runs as the user and binds TCP 443 with `CAP_NET_BIND_SERVICE`. Root path units let that user start, stop, restart, update and uninstall without `sudo`.
+- The provider keeps 24 hours of vitals in append-only segment files (`provider/vitals.go`). `urnet-tools diag` is light by default, `--profile` takes the deep capture and `--share` writes a redacted archive. See `docs/Diagnostics.md`.
+- The per-source TCP and UDP flow limit is enforced when a new flow is admitted (`ip.go`). The least recently used flow of that source is retired.
 
 ---
 

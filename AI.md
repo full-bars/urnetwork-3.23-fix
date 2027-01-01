@@ -117,6 +117,9 @@ urnet-tools metrics on|off         # Prometheus /metrics listener
 urnet-tools start|stop|restart|status  # service management
 urnet-tools logs [all|dump|-i]     # stream logs (-i = important only)
 urnet-tools uninstall              # full removal
+urnet-tools proxy doctor           # say why proxies are missing or earn nothing
+urnet-tools diag [--share]         # capture evidence for support; --share writes a redacted copy
+urnet-tools config                 # every setting and where its value came from
 
 # Experimental
 urnet-tools set hot-restart on|off # client JWT reuse (default on)
@@ -125,6 +128,13 @@ urnet-tools set h3 off|direct|on|auto|N|max # which identities may use H3 (QUIC)
 urnet-tools set h3-datagram on|off # offer QUIC DATAGRAM on the H3 connection (default on)
 urnet-tools set ip-version dual|ipv4|ipv6|legacy # IP families for the direct identity (default dual)
 urnet-tools set h1-plus on|off     # H1+ carrier upgrade on new H1 dials (default on)
+urnet-tools set platform-auth default|on|off # post-quantum check of the platform's servers; on refuses a failed check (default: warn only)
+urnet-tools set connection-region cn|ir|kz|ru|off # censored networks: look up platform names over DoH only (default off)
+urnet-tools set connection-recovery on|off # allow sign-in and API requests through an extender relay (default off)
+urnet-tools set dns-servers <list>|off     # your own DoH urls or plain DNS addresses
+urnet-tools set dns-backup on|off          # backup DoH servers (default on)
+urnet-tools set log-level quiet|normal     # quiet hides routine traffic lines
+urnet-tools set identity-self-heal on|off  # replace a client the platform says is gone (default on)
 urnet-tools set extender-camouflage on|off # camouflage role on the extender's tcp carrier, splice off (default on)
 urnet-tools set extender-seed-mirrors <url[@ip]>,...|off # https mirrors of the signed extender seed (default none)
 ```
@@ -147,7 +157,8 @@ Key variables:
 | `URNETWORK_RAMLOGS` | `1` = log to /dev/shm |
 | `URNETWORK_SKIP_AUDIT` | `1` = skip startup system audit (ulimit, conntrack checks, disk benchmark) |
 | `URNETWORK_DISK_BENCH` | startup disk benchmark (auto profile only): unset = bare metal/VM only, never in containers or on a busy disk; `1` = also in containers; `0` = never |
-| `URNETWORK_HOT_RESTART` | `1` = experimental client JWT reuse |
+| `URNETWORK_HOT_RESTART` | Client login reuse across restarts. On by default, `0` turns it off |
+| `URNETWORK_PLATFORM_AUTH` | Startup default for `platform-auth`: `default`, `on` or `off` |
 | `URNETWORK_FLEET_AUTO_SIGN` | `0` = never sign a Top 200 fleet binding (same as `--no-fleet-auto-sign`). See [Head Tier](docs/Bittensor-Head-Tier.md#top-200-from-the-app). Commands: `provider fleet leave`, `provider fleet reset` |
 | `URNETWORK_H3` | `on` (or `1`, `true`, `yes`) = run H3 (QUIC) beside H1 for the direct identity; unset leaves the `direct` default (`on` for a direct-only node); the `h3` control key overrides it live |
 
@@ -177,6 +188,12 @@ Key variables:
 ### Extender carrier stopped
 The provider binds a stopped carrier again by itself. Look for `ended and will be rebuilt` and then `is serving again` (`grep 🌉 ` in the logs). Act only if the lines repeat. See [Log Reference](LOG_REFERENCE.md).
 
+### Provider cannot reach the platform on a censored network
+`urnet-tools status` says what failed and which settings to try. Read [Troubleshooting](docs/Troubleshooting.md) before you turn on `connection-region` or `connection-recovery`. Each has a privacy cost, and `connection-region` has no plain DNS fallback.
+
+### `platform-auth: ... FAILED` in status
+With the default setting nothing is refused. With `on`, run `urnet-tools set platform-auth default` to accept connections again, and check the host clock.
+
 ## Documentation Index
 
 | Doc | Covers |
@@ -188,6 +205,9 @@ The provider binds a stopped carrier again by itself. Look for `ended and will b
 | [Proxy URL Sources](docs/Proxy-URL-Sources.md) | Live proxy feeds, dedup, cleanup |
 | [Monitoring](docs/Monitoring.md) | Prometheus /metrics, Grafana bundle |
 | [Performance Tuning](docs/High-Volume-Performance-Tuning.md) | Profiles, optimizer, parameters |
+| [Extender](docs/Extender.md) | Extender role, carriers, private extenders |
+| [Diagnostics](docs/Diagnostics.md) | `urnet-tools diag` captures and safe sharing |
+| [Platform check](PLATFORM-AUTH.md) | How the platform server check works |
 | [Troubleshooting](docs/Troubleshooting.md) | Exit codes, errors, resource issues |
 | [Project Structure](PROJECT_STRUCTURE.md) | Directory layout, architecture |
 | [Log Reference](LOG_REFERENCE.md) | Every log line documented |

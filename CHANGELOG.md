@@ -121,6 +121,7 @@
 
 - **The apps' speed test works through this provider.** The provider answers the test addresses (198.18.0.0/15 and 2001:2::/48, TCP) from memory and never dials them.
 
+- **Backup DoH servers over IPv6.** The backup list was IPv4 only, so an IPv6-only host got no backup. AliDNS, Yandex, DNS4EU and AdGuard are now also asked over IPv6.
 - **Backup DoH servers.** When the default DoH servers do not answer, the provider asks backup resolvers. Each resolver asked learns the name. They are on by default, and `urnet-tools set dns-backup off` turns them off without a restart.
 
 - **Your own DNS servers.** `urnet-tools set dns-servers <list>` takes https DoH urls and ip addresses, comma separated. A DoH url is asked before the default servers. An ip address replaces the built-in plain DNS servers. It applies without a restart, and `off` clears it.
