@@ -3,7 +3,7 @@
 ## [Unreleased]
 ### DNS lookups
 
-- **Only a real answer is an answer.** A DNS over HTTPS server that sends a sign-in page, a cut message or an answer to another question now counts as failed, and the other servers are asked. A truncated answer without a record no longer says that a name has no address. This helps on captive, filtered and censored networks.
+- **Only a real answer is an answer.** A DNS over HTTPS server that sends a sign-in page, a cut message or an answer to another question now counts as failed, and the other servers are asked. A truncated answer without a record no longer says that a name has no address. When every server sends such an answer, a platform name that has the plain DNS fallback (no connection region set, no proxy) can now be asked over plain DNS, which the local network can read. This helps on captive, filtered and censored networks.
 - **Fewer connection attempts left behind.** When a lookup ends while its server is still being dialed, at most two such attempts to each server go on. This saves memory and sockets where resolvers are blocked or slow, and through slow proxies.
 - **Old DNS answers are dropped when they run out.** An idle cache no longer keeps expired answers until the next lookup is stored.
 ### Platform post-quantum check
