@@ -411,6 +411,33 @@ fi
 
 # ---------------------------------------------------------------- uninstall --
 say "uninstall"
+# With systemctl but no user manager the installer cannot stop the user service,
+# so it refuses and keeps everything. Ask systemd itself which case this is,
+# then check the refusal and follow the manual steps its message gives. With a
+# user manager, uninstall has to succeed at the first attempt.
+_unit="$HOME/.config/systemd/user/urnetwork.service"
+if [ -f "$_unit" ] && command -v systemctl >/dev/null 2>&1 &&
+    ! run_with_timeout "$TIMEOUT_S" systemctl --user show-environment >/dev/null 2>&1; then
+    run_with_timeout "$TIMEOUT_S" sh "$INSTALLER" -f uninstall >"$OUT_DIR/uninstall-refusal.log" 2>&1
+    _rc=$?
+    cat "$OUT_DIR/uninstall-refusal.log" >>"$LOG"
+    if [ "$_rc" != "0" ]; then pass "uninstall refused without a user manager (exit $_rc)"; else fail "uninstall exited 0 without a user manager"; fi
+    if grep -qF "Could not stop the user service, so its files and the provider were kept" "$OUT_DIR/uninstall-refusal.log" &&
+        grep -qF "delete '$_unit' and run uninstall again" "$OUT_DIR/uninstall-refusal.log"; then
+        pass "refusal explains the manual steps"
+    else
+        fail "unexpected refusal message: $(tail -n 3 "$OUT_DIR/uninstall-refusal.log")"
+    fi
+    if [ -f "$_unit" ]; then pass "systemd user unit kept by the refusal"; else fail "refusal removed the systemd user unit"; fi
+    if [ -n "$INSTALL_ROOT" ] && [ -x "$INSTALL_ROOT/bin/urnetwork" ]; then
+        pass "provider kept by the refusal"
+        # the manual steps: stop the provider, delete the unit, uninstall again
+        pkill -f "$INSTALL_ROOT/bin/urnetwork" 2>/dev/null || true
+    else
+        fail "refusal removed the provider"
+    fi
+    rm -f "$_unit"
+fi
 run_with_timeout "$TIMEOUT_S" sh "$INSTALLER" -f uninstall >>"$LOG" 2>&1
 _rc=$?
 if [ "$_rc" = "0" ]; then pass "uninstall exited 0"; else fail "uninstall exited $_rc"; fi
