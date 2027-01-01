@@ -2,7 +2,6 @@ package connect
 
 import (
 	"context"
-	"net/netip"
 	"sync"
 	"testing"
 	"time"
