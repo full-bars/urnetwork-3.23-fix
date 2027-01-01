@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestAstra39ZeroBufferRetriesSynAck(t *testing.T) {
+func TestZeroBufferRetriesSynAck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

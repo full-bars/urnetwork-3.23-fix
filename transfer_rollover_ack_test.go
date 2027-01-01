@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestAstraExitQueue(t *testing.T) {
+func TestExitQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, seq := newH1TestSequence(t)
 		defer seq.client.Cancel()
@@ -74,7 +74,7 @@ func TestAstraExitQueue(t *testing.T) {
 	})
 }
 
-func TestAstraQueuedAckDrain(t *testing.T) {
+func TestQueuedAckDrain(t *testing.T) {
 	_, seq := newH1TestSequence(t)
 	defer seq.client.Cancel()
 	contract := newH1Contract(0, 200)

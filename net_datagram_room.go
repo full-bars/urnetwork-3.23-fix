@@ -112,7 +112,7 @@ func (self *DatagramRoomLimit) tryAgain(refusal *datagramRefusal) {
 	}
 	err := self.write(refusal.datagram, refusal.destination)
 	if err == nil {
-		self.Passed()
+		self.clearRefusal(refusal)
 		return
 	}
 	// a datagram may have got through beside this one
@@ -123,6 +123,16 @@ func (self *DatagramRoomLimit) tryAgain(refusal *datagramRefusal) {
 		err = refusal.err
 	}
 	self.end(err)
+}
+
+// clearRefusal clears refusal if it still stands. A retry can finish after a
+// datagram got through and a newer refusal started, and that one keeps its timer.
+func (self *DatagramRoomLimit) clearRefusal(refusal *datagramRefusal) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.refusal == refusal {
+		self.clearLocked()
+	}
 }
 
 func (self *DatagramRoomLimit) isCurrent(refusal *datagramRefusal) bool {

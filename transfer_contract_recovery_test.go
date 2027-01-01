@@ -18,7 +18,7 @@ func (o *recoveryProbeOob) SendControl(_ []*protocol.Frame, callback OobResultFu
 	callback(nil, nil)
 }
 
-func TestAstra39ContractRetriesAfterRecovery(t *testing.T) {
+func TestContractRetriesAfterRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		resetBackendDegraded()
 		defer resetBackendDegraded()
@@ -61,7 +61,7 @@ func TestAstra39ContractRetriesAfterRecovery(t *testing.T) {
 // While the backend is degraded the retry interval is capped at the base
 // interval before the wait is jittered: a high draw waits longer than the
 // base interval instead of every sequence collapsing onto the base instant.
-func TestAstra39DegradedRetryWaitStaysRandomized(t *testing.T) {
+func TestDegradedRetryWaitStaysRandomized(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		resetBackendDegraded()
 		defer resetBackendDegraded()
@@ -109,7 +109,7 @@ func TestAstra39DegradedRetryWaitStaysRandomized(t *testing.T) {
 // The rollover path waits on a pending contract; while the backend is
 // degraded that wait is capped at the base recovery interval, not the 30 s
 // degraded interval.
-func TestAstra39DegradedRolloverUsesRecoveryInterval(t *testing.T) {
+func TestDegradedRolloverUsesRecoveryInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		resetBackendDegraded()
 		defer resetBackendDegraded()
@@ -159,7 +159,7 @@ func TestAstra39DegradedRolloverUsesRecoveryInterval(t *testing.T) {
 	})
 }
 
-func TestAstra39RolloverAppliesPendingAckBeforeExit(t *testing.T) {
+func TestRolloverAppliesPendingAckBeforeExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, seq := newH1TestSequence(t)
 		defer seq.client.Cancel()

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestAstra39CanceledReturnReleasesLimiter(t *testing.T) {
+func TestCanceledReturnReleasesLimiter(t *testing.T) {
 	clock, p, src, path, packet := newProviderShareLimitReceiveFixture(t)
 	defer MessagePoolReturn(packet)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -35,7 +35,7 @@ func TestAstra39CanceledReturnReleasesLimiter(t *testing.T) {
 	}
 }
 
-func TestAstra39FullQueueCancellationFreesLimiter(t *testing.T) {
+func TestFullQueueCancellationFreesLimiter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -86,7 +86,7 @@ func TestAstra39FullQueueCancellationFreesLimiter(t *testing.T) {
 	})
 }
 
-func TestAstra39OwedCloseLimiterDeadlineAndOneAttempt(t *testing.T) {
+func TestOwedCloseLimiterDeadlineAndOneAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock, p, src, path, packet := newProviderShareLimitReceiveFixture(t)
 		defer MessagePoolReturn(packet)
