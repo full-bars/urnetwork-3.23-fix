@@ -26,16 +26,33 @@ func (n *p2pUdpSocketNet) ListenUDP(network string, loc *net.UDPAddr) (transport
 	return conn, nil
 }
 
-func applyP2pUdpSocketBuffers(connection any, byteCount int) {
-	if byteCount <= 0 {
-		return
+// ListenPacket sizes the buffers of Pion call sites that ask for the
+// net.PacketConn shape, as p2pUdpBatchNet does.
+func (n *p2pUdpSocketNet) ListenPacket(network string, address string) (net.PacketConn, error) {
+	conn, err := n.Net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
 	}
-	if setter, ok := connection.(interface{ SetReadBuffer(int) error }); ok {
-		_ = setter.SetReadBuffer(byteCount)
+	applyP2pUdpSocketBuffers(conn, n.socketBufferByteCount)
+	return conn, nil
+}
+
+// newP2pUdpSocketStack wraps a socket network as the settings ask: batched
+// writes with sized buffers, sized buffers alone, or the network unchanged.
+func newP2pUdpSocketStack(base transport.Net, settings *WebRtcSettings) transport.Net {
+	byteCount := int(settings.UdpSocketBufferByteCount)
+	if 0 < settings.DatagramFastPathWriteQueueSize && 0 < settings.DatagramFastPathWriteBatchSize {
+		return newP2pUdpBatchNet(
+			base,
+			settings.DatagramFastPathWriteQueueSize,
+			settings.DatagramFastPathWriteBatchSize,
+			byteCount,
+		)
 	}
-	if setter, ok := connection.(interface{ SetWriteBuffer(int) error }); ok {
-		_ = setter.SetWriteBuffer(byteCount)
+	if 0 < byteCount {
+		return &p2pUdpSocketNet{Net: base, socketBufferByteCount: byteCount}
 	}
+	return base
 }
 
 // webRtcPeerConnectionOptions carries per-peer-connection behavior that is
@@ -84,31 +101,24 @@ func createWebRtcPeerConnection(ctx context.Context, active bool, settings *WebR
 		s.SetSTUNGatherTimeout(settings.StunGatherTimeout)
 	}
 
-	// The socket network is selected exactly as before -- the buffered UDP
-	// wrapper when requested, else the standard net that Pion would have
-	// created for itself -- and then wrapped in the per-generation
-	// cancellation-aware resolver. Socket operations still delegate to the
-	// selected network; only the context-free Resolve* calls are overridden.
+	// The socket network is the standard net that Pion would have created for
+	// itself, behind the UDP wrapper the settings ask for, and then wrapped in
+	// the per-generation cancellation-aware resolver. Socket operations still
+	// delegate to the selected network; only the context-free Resolve* calls
+	// are overridden.
 	stdNet, err := stdnet.NewNet()
 	if err != nil {
 		return nil, nil, err
 	}
-	var socketNet transport.Net = stdNet
-	if 0 < settings.UdpSocketBufferByteCount {
-		socketNet = &p2pUdpSocketNet{
-			Net:                   socketNet,
-			socketBufferByteCount: int(settings.UdpSocketBufferByteCount),
-		}
-	}
 	cancelIceResolve := context.CancelFunc(func() {})
 	if settings.Network != nil {
 		// an injected network owns candidate enumeration and socket routing
-		s.SetNet(settings.Network)
+		s.SetNet(newP2pUdpSocketStack(settings.Network, settings))
 	} else {
 		var resolveNet transport.Net
 		resolveNet, cancelIceResolve = newPeerConnectionResolveNet(
 			ctx,
-			socketNet,
+			newP2pUdpSocketStack(stdNet, settings),
 			settings.iceResolverForTest,
 			settings.StunGatherTimeout,
 		)
