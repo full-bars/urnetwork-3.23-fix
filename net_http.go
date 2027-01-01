@@ -1537,7 +1537,19 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 		if winner.err != nil || winner.dialer == nil {
 			return nil
 		}
-		return eval(handleCtx, winner.dialer)
+		// A busy alt slot refused the write before sending anything, so
+		// the one attempt is still unspent: retry within the deadline.
+		for {
+			result := eval(handleCtx, winner.dialer)
+			if result != nil && altRequestSlotBusy(result.err) {
+				result.Close()
+				if handleCtx.Err() != nil {
+					return nil
+				}
+				continue
+			}
+			return result
+		}
 	}
 
 	// once per request: later passes must not give direct a new share
@@ -1577,6 +1589,7 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 
 		sortDialersByHealth(serialDialers)
 		healthyRelay := slices.ContainsFunc(serialDialers, func(dialer *clientDialer) bool { return dialer.fromDirectory })
+		slotBusyRound := false
 		for _, dialer := range serialDialers {
 			select {
 			case <-handleCtx.Done():
@@ -1604,8 +1617,11 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 					self.noteExtenderReached(dialer)
 					return result
 				}
-				if result.terminal || ctx.Value(singlePostAttemptKey{}) == true {
+				if result.terminal || (ctx.Value(singlePostAttemptKey{}) == true && !altRequestSlotBusy(result.err)) {
 					return result
+				}
+				if altRequestSlotBusy(result.err) {
+					slotBusyRound = true
 				}
 				if ok, suppressed := shouldLogSelectErr(); ok {
 					if suppressed > 0 {
@@ -1616,6 +1632,12 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 				}
 				result.Close()
 			}
+		}
+
+		if slotBusyRound && ctx.Value(singlePostAttemptKey{}) == true {
+			// The round wrote nothing: only busy slot refusals. Retry the
+			// routes within the request's own deadline without a hello.
+			continue
 		}
 
 		// it's more efficient to iterate with a parallel hello

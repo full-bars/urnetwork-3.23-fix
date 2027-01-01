@@ -41,6 +41,25 @@ func altRequestNoVerdict(err error) bool {
 	return errors.As(err, &unsupported)
 }
 
+// altRequestSlotBusy reports an error made of nothing but the transport's
+// slot-busy refusal. That refusal happens before any connection is acquired
+// or any request byte is written, so it did not spend a single-post attempt.
+func altRequestSlotBusy(err error) bool {
+	if !errors.Is(err, errAltRequestSlotBusy) {
+		return false
+	}
+	causes := flattenHttpRequestCauses(err)
+	if len(causes) == 0 {
+		return false
+	}
+	for _, cause := range causes {
+		if cause.err != errAltRequestSlotBusy {
+			return false
+		}
+	}
+	return true
+}
+
 // AltQuicUnsupportedRequestError lets a strategy select another carrier before
 // opening an alt socket or consuming the request body. Alt serves bounded API
 // exchanges, not CONNECT tunnels. The public HTTP/3 RequestStream API cannot

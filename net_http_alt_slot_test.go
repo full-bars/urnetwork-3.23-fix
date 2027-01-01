@@ -234,3 +234,195 @@ func TestAltH3StalledRequestDoesNotHoldUpQueuedPost(t *testing.T) {
 		}
 	})
 }
+
+func newAltSlotTestStrategy(t *testing.T, settings *ClientStrategySettings, dialers ...*clientDialer) *ClientStrategy {
+	t.Helper()
+	settings.Log = NewNoopLogger()
+	settings.EnableNormal = false
+	settings.EnableResilient = false
+	settings.AltUrl = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	strategy := &ClientStrategy{
+		ctx:               ctx,
+		log:               NewNoopLogger(),
+		settings:          settings,
+		dialers:           map[*clientDialer]bool{},
+		extenderIpSecrets: map[netip.Addr]string{},
+	}
+	for _, dialer := range dialers {
+		strategy.dialers[dialer] = true
+	}
+	return strategy
+}
+
+// A single-post attempt is one write. A busy alt slot wrote nothing, so it
+// must not spend the attempt: the request moves on and writes once elsewhere.
+func TestSinglePostAttemptAltSlotBusyMovesOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings := DefaultClientStrategySettings()
+		settings.RequestTimeout = 15 * time.Second
+		busyDialer := &clientDialer{
+			description: "alt h3", minimumWeight: 1, priority: 0, settings: settings,
+			successCount: 1, lastSuccessTime: time.Now(), altRoute: true,
+		}
+		nextDialer := &clientDialer{
+			description: "next", minimumWeight: 1, priority: 1, settings: settings,
+			successCount: 1, lastSuccessTime: time.Now(),
+		}
+		strategy := newAltSlotTestStrategy(t, settings, busyDialer, nextDialer)
+		ctx := WithSinglePostAttempt(t.Context())
+		var busyCalls, writes atomic.Int32
+		result := strategy.serialEval(ctx, func(_ context.Context, dialer *clientDialer) *evalResult {
+			if dialer == busyDialer {
+				busyCalls.Add(1)
+				return &evalResult{err: fmt.Errorf("attempt: %w", errAltRequestSlotBusy)}
+			}
+			if dialer != nextDialer {
+				t.Errorf("unexpected dialer %v", dialer)
+				return &evalResult{err: errors.New("unexpected dialer")}
+			}
+			writes.Add(1)
+			return &evalResult{}
+		}, func(context.Context, *clientDialer) *evalResult {
+			return &evalResult{}
+		})
+		if result == nil || result.err != nil {
+			t.Fatalf("single-post request ended %v", result)
+		}
+		if busyCalls.Load() != 1 || writes.Load() != 1 {
+			t.Fatalf("busy refusals = %d, writes = %d, want 1 and 1", busyCalls.Load(), writes.Load())
+		}
+	})
+}
+
+// In the relayReady branch a single-post request races hellos and commits to
+// the winner once. A busy alt slot on that write wrote nothing, so the request
+// retries within its own deadline instead of spending its one attempt.
+func TestSinglePostAttemptAltSlotBusyRetriesInRelayReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings := testFallbackSettings(newTestFallbackDirectory(t))
+		settings.RequestTimeout = 15 * time.Second
+		directoryDialer := &clientDialer{
+			description: "extender", minimumWeight: 1, priority: 0, settings: settings,
+			successCount: 1, lastSuccessTime: time.Now(), fromDirectory: true,
+		}
+		strategy := newAltSlotTestStrategy(t, settings, directoryDialer)
+		if !strategy.relayReady() {
+			t.Fatal("no relay")
+		}
+		ctx := WithSinglePostAttempt(t.Context())
+		var busyCalls, writes atomic.Int32
+		result := strategy.serialEval(ctx, func(context.Context, *clientDialer) *evalResult {
+			if busyCalls.Add(1) == 1 {
+				return &evalResult{err: errAltRequestSlotBusy}
+			}
+			writes.Add(1)
+			return &evalResult{}
+		}, func(context.Context, *clientDialer) *evalResult {
+			return &evalResult{}
+		})
+		if result == nil || result.err != nil {
+			t.Fatalf("single-post request ended %v", result)
+		}
+		if busyCalls.Load() != 2 || writes.Load() != 1 {
+			t.Fatalf("evaluates = %d, writes = %d, want 2 and 1", busyCalls.Load(), writes.Load())
+		}
+	})
+}
+
+// When alt is the only working route its one request slot serializes two
+// concurrent single-post requests: the one refused the busy slot wrote
+// nothing and must retry until the slot frees, so both succeed with one write
+// each.
+func TestSinglePostAttemptsConcurrentAltOnlyRoute(t *testing.T) {
+	h3FailureTest(t, func(t *testing.T, network *h3FakeNetwork, authority *h3FailureAuthority) {
+		var postCount atomic.Int32
+		firstStarted := make(chan struct{})
+		firstOnce := sync.Once{}
+		releaseFirst := make(chan struct{})
+		newAltFailureApi(t, network, authority, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				io.WriteString(w, "hello")
+				return
+			}
+			if postCount.Add(1) == 1 {
+				firstOnce.Do(func() { close(firstStarted) })
+				<-releaseFirst
+			}
+			body, _ := io.ReadAll(r.Body)
+			io.WriteString(w, "answer:"+string(body))
+		}))
+		altClient := newAltFailureClient(t, network, authority)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultClientStrategySettings()
+		settings.RequestTimeout = 15 * time.Second
+		settings.ReconnectTimeout = 100 * time.Millisecond
+		strategy := &ClientStrategy{
+			ctx:               ctx,
+			log:               NewNoopLogger(),
+			settings:          settings,
+			dialers:           map[*clientDialer]bool{},
+			extenderIpSecrets: map[netip.Addr]string{},
+		}
+		altDialer := &clientDialer{
+			minimumWeight:   1,
+			priority:        0,
+			settings:        settings,
+			successCount:    1,
+			lastSuccessTime: time.Now(),
+			httpClient:      altClient,
+			altRoute:        true,
+		}
+		strategy.dialers[altDialer] = true
+		type outcome struct {
+			result *httpResult
+			err    error
+		}
+		run := func(payload string) <-chan outcome {
+			done := make(chan outcome, 1)
+			go func() {
+				reqCtx := WithSinglePostAttempt(ctx)
+				request, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://"+altFailureApiHost+"/mint", strings.NewReader(payload))
+				if err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				hello, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+altFailureApiHost+"/hello", nil)
+				if err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				result, err := strategy.HttpSerial(request, hello)
+				done <- outcome{result: result, err: err}
+			}()
+			return done
+		}
+		first := run("one")
+		second := run("two")
+		select {
+		case <-firstStarted:
+		case end := <-first:
+			t.Fatalf("first ended before holding the alt slot: %v", end.err)
+		case end := <-second:
+			t.Fatalf("second ended before the first held the alt slot: %v", end.err)
+		}
+		time.Sleep(2*altSlotWaitTimeout + 100*time.Millisecond)
+		close(releaseFirst)
+		answers := map[string]bool{}
+		for _, done := range []<-chan outcome{first, second} {
+			end := <-done
+			if end.err != nil || end.result == nil {
+				t.Fatalf("single-attempt request failed: %v", end.err)
+			}
+			answers[string(end.result.bodyBytes)] = true
+		}
+		if len(answers) != 2 || !answers["answer:one"] || !answers["answer:two"] {
+			t.Fatalf("answers = %v", answers)
+		}
+		if postCount.Load() != 2 {
+			t.Fatalf("alt saw %d writes for 2 requests", postCount.Load())
+		}
+	})
+}
