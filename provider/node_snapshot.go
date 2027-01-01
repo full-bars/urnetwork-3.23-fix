@@ -62,6 +62,10 @@ type NodeSnapshot struct {
 	// changed, a trim cap applied), oldest first. A viewer remembers the last Seq
 	// it saw and shows only newer ones. Omitted when nothing has happened yet.
 	Actions []OperatorAction `json:"actions,omitempty"`
+
+	// ApiRoutes is what each route to the platform API carried since start.
+	// Omitted before the first api request.
+	ApiRoutes []connect.ApiRouteSnapshot `json:"api_routes,omitempty"`
 }
 
 // SnapshotUniqueClients counts distinct source client IDs observed while serving traffic.
@@ -1395,6 +1399,9 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 	}
 	snap.Offline = globalOfflineNotice.report()
 	snap.Traffic = traffic
+	if rows := connect.ApiRouteStats(); 0 < len(rows) {
+		snap.ApiRoutes = rows
+	}
 	snap.Actions = operatorFeed.recent(operatorFeedSnapshot)
 	if c.src.uniqueClients != nil {
 		snap.UniqueClients = c.src.uniqueClients(now)

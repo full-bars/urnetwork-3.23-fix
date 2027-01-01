@@ -137,7 +137,11 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 		DnsTldSilenceTimeout:    1500 * time.Millisecond,
 		DnsTldUnansweredTimeout: 10 * time.Minute,
 
-		AltWhodisLateStart: 3 * time.Second,
+		DnsTlds:                   DefaultDnsTlds(),
+		AltH3RaceStagger:          250 * time.Millisecond,
+		AltWhodisRaceStagger:      1 * time.Second,
+		AltWhodisRaceStallTimeout: 2 * time.Second,
+		AltWhodisLateStart:        3 * time.Second,
 
 		ConnectSettings: *DefaultConnectSettings(),
 	}
@@ -258,6 +262,38 @@ type ClientStrategySettings struct {
 	// last-resort dialer wins on the current network, subsequent rounds on
 	// that network launch it immediately. Non-positive launches immediately.
 	AltWhodisLateStart time.Duration
+
+	// AltUrl enables the two api alt dialers (L4). Only its host and explicit
+	// port are read: the alt host decides where the packets go, while the
+	// request's own host name stays the sni and the certificate is verified
+	// against it as on any direct api dial. Empty disables both dialers, which
+	// is every space that has no alt deployment. A port here pins both
+	// carriers to it, which is what an in-process fixture wants.
+	AltUrl string
+	// The encoding tlds of the alt whodis dialer, in order of preference
+	// (transport_dns_tld.go). Empty takes DefaultDnsTlds.
+	DnsTlds [][]byte
+	// AltH3RaceStagger is the Happy Eyeballs delay between the candidate
+	// addresses of the alt h3 dialer (raceAltQuicDial): the next candidate
+	// launches when the attempts out have neither connected nor failed within
+	// it. 250 ms, a few round trips of a QUIC handshake. A candidate the
+	// budget cannot admit at the stagger ends the attempts out. Non-positive
+	// launches every candidate the budget admits at once.
+	AltH3RaceStagger time.Duration
+	// AltWhodisRaceStagger is that delay for the alt whodis dialer, between 53
+	// and 4053 and the families, whose handshake takes about 0.4 to 1 s
+	// (quic_dial_race.go). One second, so a healthy handshake on 53 is done
+	// before 4053 is tried. A candidate the budget cannot admit at the stagger
+	// never ends an attempt that is hearing from alt. Non-positive launches
+	// every candidate the budget admits at once.
+	AltWhodisRaceStagger time.Duration
+	// AltWhodisRaceStallTimeout is how long an alt whodis attempt may hear
+	// nothing from alt before it gives up its claim to a candidate the budget
+	// refused. Two seconds: a healthy handshake hears alt within a round trip
+	// of its ClientHello and then every few paced responses. Non-positive
+	// never ends an attempt for its silence: a refused candidate waits for an
+	// attempt to fail.
+	AltWhodisRaceStallTimeout time.Duration
 
 	ConnectSettings
 }
@@ -613,6 +649,12 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		alwaysUseExtenders:          NewMonitorValue(false),
 		extenderUnreachable:         NewMonitorValue(false),
 		alwaysUseExtendersListeners: NewCallbackList[func()](),
+	}
+	// the alt dialers need the strategy itself, for its resolver and its
+	// lifetime, so they join the map after it is built and before anything can
+	// read it (L4)
+	for _, dialer := range newAltDialers(strategy, settings) {
+		strategy.dialers[dialer] = true
 	}
 	strategy.listenForNetworkChanges(ctx)
 	settings.ExtenderFallback.addStrategy(strategy)
@@ -1184,7 +1226,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 		dialerWeights := self.dialerWeights()
 		if !apiRequest {
 			for dialer := range dialerWeights {
-				if dialer.fromDirectory {
+				if dialer.fromDirectory || dialer.httpClientFactory != nil {
 					delete(dialerWeights, dialer)
 				}
 			}
@@ -1662,6 +1704,23 @@ func validateHttpRequestForAttempts(request *http.Request) error {
 	return nil
 }
 
+// A PQ-on client asks the platform to prove itself (platform_auth.go). An alt
+// dialer's http3 reports no connection to check, so it asks nothing there; a
+// refusing client does not dial alt at all (net_http_alt.go).
+func (self *ClientStrategy) armPlatformAuth(request *http.Request, dialer *clientDialer) (*http.Request, *platformAuthHttpAttempt) {
+	if dialer.httpClientFactory != nil {
+		return request, nil
+	}
+	return self.PlatformAuthPolicy().armHttpRequest(request)
+}
+
+// recordApiRoute counts one attempt for the route metrics
+// (net_http_route_stats.go).
+func (self *ClientStrategy) recordApiRoute(ctx context.Context, dialer *clientDialer, request *http.Request, result *evalResult, duration time.Duration) {
+	proxied := self.settings != nil && self.settings.ProxySettings != nil
+	globalApiRouteStats.record(ctx, dialer, proxied, result.err, duration, request.ContentLength, len(result.bodyBytes))
+}
+
 // httpClientForDialer applies a pending path change before selecting a pool.
 func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Client {
 	self.mutex.Lock()
@@ -1691,8 +1750,7 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 			return &evalResult{err: err}
 		}
 		attemptRequest := timing.trace(handleCtx, replay, startDial)
-		// a PQ-on client asks the platform to prove itself (platform_auth.go)
-		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
+		attemptRequest, platformAuthAttempt := self.armPlatformAuth(attemptRequest, dialer)
 		sendTime := extenderCamouflageLocalNow()
 		response, err := platformAuthAttempt.do(httpClientForRequest(httpClient, attemptRequest), attemptRequest)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
@@ -1719,6 +1777,7 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 		}
 
 		result := newEvalResultFromHttpResponse(response, err)
+		self.recordApiRoute(handleCtx, dialer, attemptRequest, result, time.Since(startDial))
 		relayDone(result.err)
 		return result
 	}
@@ -1797,8 +1856,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			return &evalResult{err: err}
 		}
 		attemptRequest := timing.trace(handleCtx, replay, startDial)
-		// a PQ-on client asks the platform to prove itself (platform_auth.go)
-		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
+		attemptRequest, platformAuthAttempt := self.armPlatformAuth(attemptRequest, dialer)
 		sendTime := extenderCamouflageLocalNow()
 		client := httpClientForRequest(httpClient, attemptRequest)
 		if request.Context().Value(singlePostAttemptKey{}) == true {
@@ -1829,6 +1887,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		// response is ambiguous and must not replay a state-changing request
 		// on another route
 		result := newEvalResultFromHttpResponse(response, err)
+		self.recordApiRoute(handleCtx, dialer, attemptRequest, result, time.Since(startDial))
 		relayDone(result.err)
 		if result.err != nil && noReplay && timing.requestWritten() {
 			result.terminal = true
@@ -1848,8 +1907,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			return &evalResult{err: err}
 		}
 		attemptRequest := timing.trace(handleCtx, replay, startDial)
-		// a PQ-on client asks the platform to prove itself (platform_auth.go)
-		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
+		attemptRequest, platformAuthAttempt := self.armPlatformAuth(attemptRequest, dialer)
 		sendTime := extenderCamouflageLocalNow()
 		response, err := platformAuthAttempt.do(httpClientForRequest(httpClient, attemptRequest), attemptRequest)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
@@ -1870,6 +1928,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 
 		result := newEvalResultFromHttpResponse(response, err)
+		self.recordApiRoute(handleCtx, dialer, attemptRequest, result, time.Since(startDial))
 		relayDone(result.err)
 		noteErr(handleCtx, result.err)
 		return result
@@ -2170,6 +2229,11 @@ type clientDialer struct {
 	// lastResort marks a dialer held back by AltWhodisLateStart until faster
 	// dialers fail or time out.
 	lastResort bool
+	// httpClientFactory, when set, builds the api client of this dialer
+	// instead of the default http.Transport over httpDialTlsContext. The alt
+	// dialers use it for an http3 round tripper (L4). A dialer that carries
+	// one has no dialTlsContext, so it is api only.
+	httpClientFactory func() *http.Client
 
 	dialTlsContext DialTlsContextFunction
 	// httpDialTlsContext serves the api client, which can negotiate h2.
@@ -2305,6 +2369,11 @@ func (self *clientDialer) HttpClient() *http.Client {
 		self.closeIdleConnectionsLocked()
 		self.httpClient = nil
 		self.plainHTTPTransport = nil
+	}
+
+	if self.httpClient == nil && self.httpClientFactory != nil {
+		self.platformAuthRefusalCount = refusalCount
+		self.httpClient = self.httpClientFactory()
 	}
 
 	if self.httpClient == nil {
@@ -2589,6 +2658,14 @@ func (self *clientDialer) observeConnect(duration time.Duration) {
 	}
 	self.connectSamples += 1
 	self.connectObservedAt = time.Now()
+}
+
+// Reports whether this dialer can carry a websocket dial. An api-only dialer
+// -- the alt dialers of L4 -- has no tls dial context at all, and dialing
+// through gorilla's own default instead would silently bypass the whole
+// strategy. Constant after construction.
+func (self *clientDialer) supportsWebSocket() bool {
+	return self.dialTlsContext != nil
 }
 
 func (self *clientDialer) IsExtender() bool {

@@ -241,7 +241,9 @@ func (self *ClientStrategy) probeDialers(ctx context.Context, probe dialProbe) i
 	}
 	dialers := make([]*clientDialer, 0, len(self.dialers))
 	for dialer := range self.dialers {
-		if !dialer.fromDirectory {
+		// connectProbe clones an http.Transport, which an alt dialer has
+		// none of: a probe of it would only count failures
+		if !dialer.fromDirectory && dialer.httpClientFactory == nil {
 			dialers = append(dialers, dialer)
 		}
 	}

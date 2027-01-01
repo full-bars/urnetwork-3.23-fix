@@ -4,6 +4,13 @@
 ### API requests
 
 - **A retried request sends its whole body.** When the provider tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
+### A second route to the platform api
+
+- **Api requests can go through the alt service.** Beside its other routes, the provider now tries two more: HTTP/3 on UDP 443 (`alt h3`) and the same carried in DNS packets on UDP 53 and 4053 (`alt whodis`). Both go to the space's `alt.` host and keep the api's host name for the certificate. The DNS route is the last resort: it starts after 3 seconds without an answer, or at once when the other routes have failed. This can help where TCP 443 is blocked or reset. The alt service was not tested from a live network for this release.
+- **A proxy never uses these routes.** A proxy identity opens no UDP socket and looks up no `alt.` name.
+- **`URNETWORK_ALT=off` turns them off**, together with the alt host for the H3 and DNS carriers.
+- **With `platform_auth on`, the alt routes are refused**, because they cannot run the server check.
+- **Route counts.** `/metrics` adds `urnet_api_route_requests_total`, `urnet_api_route_payload_bytes_total` and `urnet_api_route_latency_seconds`, by route and by direct or proxy. The health log adds a `[health][api]` line, and `urnet-tools status` lists the routes and names the fastest.
 
 ### Platform post-quantum check
 

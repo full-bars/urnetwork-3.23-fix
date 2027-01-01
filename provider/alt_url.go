@@ -7,11 +7,12 @@ import (
 	"github.com/urnetwork/connect"
 )
 
-// providerAltUrlEnabled reports whether the platform transports send their
-// fallback carriers to the alt service. It is on unless URNETWORK_ALT is off,
-// 0, false or no. The variable is an escape hatch: a carrier has one
-// destination, so with alt set a carrier does not fall back to the platform
-// host if alt is unreachable.
+// providerAltUrlEnabled reports whether the provider uses the alt service: the
+// platform transports send their fallback carriers to it, and the api requests
+// have two more routes through it. It is on unless URNETWORK_ALT is off, 0,
+// false or no. The variable is an escape hatch: a carrier has one destination,
+// so with alt set a carrier does not fall back to the platform host if alt is
+// unreachable. An api request tries alt beside its other routes.
 func providerAltUrlEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_ALT"))) {
 	case "off", "0", "false", "no":
@@ -41,6 +42,20 @@ func applyProviderAltUrl(settings *connect.PlatformTransportSettings, connectUrl
 		// carrier off alt. An empty one derives the pump host from the alt url
 		// (L3), as the upstream client does where it sets the alt url.
 		settings.DnsPumpHost = ""
+	}
+}
+
+// applyProviderApiAltUrl gives a strategy's api requests the alt service of the
+// api url's space: alt H3 on udp 443, and alt whodis on udp 53 and 4053. Each
+// request keeps its own host name as the sni. A strategy whose egress is a
+// proxy builds no alt dialer whatever this sets, and a url with no `api` or
+// `connect` service label derives none. URNETWORK_ALT turns it off.
+func applyProviderApiAltUrl(settings *connect.ClientStrategySettings, apiUrl string) {
+	if settings == nil || !providerAltUrlEnabled() {
+		return
+	}
+	if altUrl := connect.AltUrlFromPlatformUrl(apiUrl); altUrl != "" {
+		settings.AltUrl = altUrl
 	}
 }
 

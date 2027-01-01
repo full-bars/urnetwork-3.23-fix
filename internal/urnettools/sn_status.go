@@ -73,7 +73,19 @@ func newSnStatusStrategy(apiUrl string, stateDir string) *connect.ClientStrategy
 	settings := connect.DefaultClientStrategySettings()
 	settings.SetPlatformNames(apiUrl)
 	usePlatformAuth(settings, apiUrl, stateDir)
+	useAltApiRoute(settings, apiUrl)
 	return connect.NewClientStrategy(context.Background(), settings)
+}
+
+// useAltApiRoute gives a command's api requests the provider's two alt routes
+// (connect net_http_alt.go), unless URNETWORK_ALT turns them off as it does in
+// the provider.
+func useAltApiRoute(settings *connect.ClientStrategySettings, apiUrl string) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_ALT"))) {
+	case "off", "0", "false", "no":
+		return
+	}
+	settings.AltUrl = connect.AltUrlFromPlatformUrl(apiUrl)
 }
 
 // newSnStatusAPI is a seam for testing; overridden in tests to inject a mock.

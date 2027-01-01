@@ -102,3 +102,28 @@ func TestApplyProviderAltUrlClearsThePumpHostOnlyWithAnAltUrl(t *testing.T) {
 		t.Fatalf("a connect url with no alt url changed the settings: alt %q pump %q", settings.AltUrl, settings.DnsPumpHost)
 	}
 }
+
+// Every api strategy the provider builds reaches the alt service of its space,
+// and URNETWORK_ALT turns that off with the platform carriers.
+func TestProviderApiStrategiesCarryTheAltUrl(t *testing.T) {
+	apiUrl := "https://api.bringyour.com"
+	build := map[string]func() *connect.ClientStrategySettings{
+		"provider":   func() *connect.ClientStrategySettings { return providerClientStrategySettings(apiUrl) },
+		"platform":   func() *connect.ClientStrategySettings { return providerPlatformApiSettings(apiUrl) },
+		"claim read": func() *connect.ClientStrategySettings { return claimReadStrategySettings(apiUrl) },
+		"activation": func() *connect.ClientStrategySettings {
+			return extenderActivationSettingsFor(apiUrl)
+		},
+	}
+	for _, env := range []struct{ value, want string }{
+		{"", "https://alt.bringyour.com"},
+		{"off", ""},
+	} {
+		t.Setenv("URNETWORK_ALT", env.value)
+		for name, settings := range build {
+			if got := settings().AltUrl; got != env.want {
+				t.Fatalf("URNETWORK_ALT=%q: %s strategy alt url %q, want %q", env.value, name, got, env.want)
+			}
+		}
+	}
+}

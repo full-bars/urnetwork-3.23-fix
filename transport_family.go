@@ -2071,10 +2071,13 @@ func (self *PlatformTransport) h3DialCandidatesWithResolver(
 				}
 				return nil, err
 			}
+			// what QUIC reads reports to the dial's receive clock, the
+			// lease's or its race attempt's (quic_dial_race.go)
 			if preadmitted {
-				return translation, nil
+				return quicDialReceiveClockPacketConn(attemptCtx, translation), nil
 			}
-			return &extenderBudgetPacketConn{PacketConn: translation, reservation: claim}, nil
+			return quicDialReceiveClockPacketConn(attemptCtx,
+				&extenderBudgetPacketConn{PacketConn: translation, reservation: claim}), nil
 		})
 	}
 	host, ports, err := self.h3CarrierDestination(ptMode, serverName)

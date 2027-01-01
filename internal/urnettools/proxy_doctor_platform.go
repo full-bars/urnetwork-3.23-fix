@@ -92,6 +92,7 @@ var (
 		settings := connect.DefaultClientStrategySettings()
 		settings.SetPlatformNames(apiURL)
 		usePlatformAuth(settings, apiURL, stateDir)
+		useAltApiRoute(settings, apiURL)
 		return connect.NewClientStrategy(ctx, settings)
 	}
 )
