@@ -172,6 +172,27 @@ func resolveConnectUrl(opts docopt.Opts) (connectUrl string, returnErr error) {
 	return DefaultConnectUrl, nil
 }
 
+// commandPlatformUrls is the api and connect urls a command will use, read
+// without the side effects of resolveApiUrl. A config that cannot be read
+// gives empty urls; the command reports that error itself.
+func commandPlatformUrls(opts docopt.Opts) (apiUrl string, connectUrl string) {
+	cfg, ok, err := readNetworkConfig()
+	switch {
+	case err != nil:
+	case ok:
+		apiUrl, connectUrl = cfg.ApiUrl, cfg.ConnectUrl
+	default:
+		apiUrl, connectUrl = DefaultApiUrl, DefaultConnectUrl
+	}
+	if v, err := opts.String("--api_url"); err == nil {
+		apiUrl = v
+	}
+	if v, err := opts.String("--connect_url"); err == nil {
+		connectUrl = v
+	}
+	return apiUrl, connectUrl
+}
+
 // apiProbeHostPort extracts the API probe host:port from an API URL,
 // falling back to defaultAPIHost/defaultAPIPort for URLs that don't
 // parse into a host. Shared by provide()'s reachability-probe setup and

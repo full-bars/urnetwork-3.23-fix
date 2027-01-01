@@ -79,6 +79,9 @@ type NodeInternals struct {
 	// TlsHello is the TLS ClientHello new connections present now and the
 	// Chrome release the Chrome profile follows.
 	TlsHello *NodeTlsHello `json:"tls_hello,omitempty"`
+
+	// PlatformAuth is the platform server check (platform_auth.go).
+	PlatformAuth *NodePlatformAuth `json:"platform_auth,omitempty"`
 }
 
 // NodeTransportStats is the per-mode transport read for `urnet-tools top`:
@@ -282,6 +285,9 @@ func (c *internalsCollector) Get(now time.Time) *NodeInternals {
 	// the hello is a live control key, so it is read on every rebuild too
 	tlsHello, tlsHelloChromeVersion := connect.TlsClientHelloInfo()
 	out.TlsHello = &NodeTlsHello{Hello: tlsHello, ChromeVersion: tlsHelloChromeVersion}
+	if check := globalPlatformAuth.Load(); check != nil {
+		out.PlatformAuth = check.snapshot()
+	}
 	switch {
 	case c.base == nil:
 		c.base = raw

@@ -645,6 +645,9 @@ func renderStatusBase(p Provider) error {
 		if text := tlsHelloStatusText(p); text != "" {
 			fmt.Printf("tls hello: %s\n", text)
 		}
+		if text := platformAuthStatusText(p); text != "" {
+			fmt.Printf("platform auth: %s\n", text)
+		}
 		return nil
 	} else if p.Unit != "" {
 		// Weird: unit set but systemctl failed; surface it.
@@ -676,7 +679,51 @@ func renderStatusTable(p Provider) error {
 	if text := tlsHelloStatusText(p); text != "" {
 		fmt.Fprintf(w, "tls-hello:	%s\n", text)
 	}
+	if text := platformAuthStatusText(p); text != "" {
+		fmt.Fprintf(w, "platform-auth:	%s\n", text)
+	}
 	return w.Flush()
+}
+
+// The platform server check of the running provider, as every status view shows
+// it. Empty for a stopped provider or one that predates the field.
+func platformAuthStatusText(p Provider) string {
+	if !p.Running {
+		return ""
+	}
+	internals, err := fetchInternals(p)
+	if err != nil || internals.PlatformAuth == nil {
+		return ""
+	}
+	return platformAuthText(*internals.PlatformAuth)
+}
+
+func platformAuthText(a NodePlatformAuth) string {
+	custom := ""
+	if 0 < len(a.Unchecked) {
+		custom = "custom " + strings.Join(a.Unchecked, " and ") + " url"
+	}
+	text := a.Mode + ": "
+	switch a.State {
+	case "off":
+		return text + "not checked"
+	case "custom_platform":
+		return text + "not checked (" + custom + ")"
+	case "verified":
+		text += fmt.Sprintf("verified (%d ok, %d failed", a.Verified, a.Failed)
+		if a.Reason != "" {
+			text += ", last: " + a.Reason
+		}
+		text += ")"
+	case "failed":
+		text += fmt.Sprintf("FAILED, %s (%d ok, %d failed)", a.Reason, a.Verified, a.Failed)
+	default:
+		text += "not checked yet"
+	}
+	if custom != "" {
+		text += ", " + custom
+	}
+	return text
 }
 
 // The hello new connections present, read live from the running provider, as
@@ -728,6 +775,9 @@ func renderStatusPanel(p Provider) {
 	// A stopped provider, or one that predates the field, adds no row.
 	if text := tlsHelloStatusText(p); text != "" {
 		rows = append(rows, row{"tls hello", text})
+	}
+	if text := platformAuthStatusText(p); text != "" {
+		rows = append(rows, row{"platform auth", text})
 	}
 
 	keyW := 0

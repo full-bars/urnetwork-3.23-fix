@@ -87,6 +87,10 @@ func platformHTTPClient(endpoint string) *http.Client {
 	connect.ProtectPlatformNames(endpoint)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = connect.PlatformDialContext(transport.DialContext)
+	// with platform_auth on, the platform is checked before a token is sent
+	if check := globalPlatformAuth.Load(); check != nil {
+		check.policy.GuardHttpTransport(endpoint, transport)
+	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: transport}
 }
 

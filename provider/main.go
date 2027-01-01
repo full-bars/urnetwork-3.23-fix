@@ -1040,6 +1040,8 @@ func main() {
 	// Every command that dials the platform presents the hello the setting
 	// names, not only provide(): auth, claim and wallet run before it.
 	initTlsHelloForCommand()
+	// and every one of them checks the platform's servers as the setting says
+	initPlatformAuthForCommand(commandPlatformUrls(opts))
 	daemon, _ := opts.Bool("claim-daemon")
 	daemonV2, _ := opts.Bool("claim-daemon-v2")
 	if daemon || daemonV2 {
@@ -2965,7 +2967,7 @@ func verifyRefreshedJWT(ctx context.Context, clientStrategy *connect.ClientStrat
 	}
 	req.Header.Set("Authorization", "Bearer "+byJwt)
 	verifyClient := &http.Client{Timeout: 30 * time.Second}
-	if connect.IngressCountryCode() != "" {
+	if connect.IngressCountryCode() != "" || platformAuthRefuses(apiUrl) {
 		verifyClient = platformHTTPClient(apiUrl)
 		defer verifyClient.CloseIdleConnections()
 	}

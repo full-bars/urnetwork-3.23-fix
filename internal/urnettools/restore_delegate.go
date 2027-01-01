@@ -263,6 +263,7 @@ var setKeyHelps = []string{
 	"  send-window-peer-limit on|off     limit a sender to the peer's advertised receive window after the peer holds data out of order (default: on)",
 	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections (default: on). A server that accepts the offer sends small frames as datagrams, while provider sends stay on the stream unless h3-datagram-send is on. Live: re-dials H3, which does not count as a drop",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams too (default: on, needs h3-datagram). Both ends must support sending. Falls back to the reliable stream if congested or blackholed",
+	"  platform-auth       default|on|off  post-quantum check of the platform's own servers, beside the normal certificate check (default: default). default: check, count and warn, never refuse. on: refuse a connection that fails the check, which takes the provider offline while the check fails. off: no check. Custom api or connect urls are never checked. Live, no restart: open connections keep going until they reconnect. Clearing returns to URNETWORK_PLATFORM_AUTH",
 	"  tls-hello           go|chrome     which TLS ClientHello new connections present (default: chrome). chrome: a Chrome browser hello, which a filtering network is less likely to single out. go: Go's own hello. on and off also work: on is chrome, off is go. Live, no restart: only new dials change and open connections keep their handshake. Clearing returns to URNETWORK_TLS_HELLO (go or chrome). 'set tls-hello go' is the kill switch",
 	"  dns-servers         <list>|off    your own DNS servers, comma separated: https DoH urls and ip addresses. A DoH url is asked before the default DoH servers. An ip address is a plain DNS server (port 53) that replaces the built-in plain DNS servers (9.9.9.10, 1.1.1.1, 1.0.0.1, 185.222.222.222, 45.11.45.11), which answer when DoH cannot. The defaults stay as DoH servers. Each server asked learns the names. Live, no restart",
 	"  connection-region   cn|ir|kz|ru|off  the country this machine connects from (default: off). The provider then looks up the platform names over DNS over HTTPS only. For cn and ru it asks that country's DoH servers first. There is no plain DNS fallback: without a usable address the direct connection may stay offline. Plain addresses in dns-servers, and DoH urls with a host name, are ignored for these names. The choice stays on this machine. It does not hide the provider. The local network still sees the platform's address, and the name in the TLS handshake unless ECH is used. Live, no restart",
@@ -309,13 +310,15 @@ var setKeyHelps = []string{
 // real off value or the box an operator switched back to Go's hello returns to
 // the parrot at the next start.
 //
+// platform_auth too: its default checks, so off must be saved as off.
+//
 // p2p_source_binding and p2p_forged_source_drop are the same shape. Their live
 // defaults are "drop" and "on", so clearing either one puts the source guard
 // back to dropping or back on, the opposite of the kill switch the operator
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup", "connection_region", "connection_recovery":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "platform_auth", "extender", "extender_discovery", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup", "connection_region", "connection_recovery":
 		return false
 	}
 	return true
@@ -335,7 +338,7 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
-              Where off is a value (tls-hello, h3, baseline, oom-cap, mem-shed, dns-backup), go
+              Where off is a value (platform-auth, tls-hello, h3, baseline, oom-cap, mem-shed, dns-backup), go
               back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
@@ -764,6 +767,7 @@ func formatSets(p Provider, want string) error {
 		{"metrics-listen", "metrics_listen"},
 		{"h3", "h3"},
 		{"tls-hello", "tls_hello"},
+		{"platform-auth", "platform_auth"},
 		{"dns-servers", "dns_servers"},
 		{"dns-backup", "dns_backup"},
 		{"connection-region", "connection_region"},

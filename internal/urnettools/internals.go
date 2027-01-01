@@ -43,6 +43,10 @@ type NodeInternals struct {
 	// a provider that predates the field.
 	TlsHello *NodeTlsHello `json:"tls_hello,omitempty"`
 
+	// PlatformAuth is the platform server check, absent from a provider that
+	// predates it.
+	PlatformAuth *NodePlatformAuth `json:"platform_auth,omitempty"`
+
 	// SigpipeRisk indicates whether the provider's unit is not protected against
 	// SIGPIPE restarts. Set by the model off the render path.
 	SigpipeRisk bool `json:"-"`
@@ -189,6 +193,16 @@ func fetchGoroutines(p Provider) (*GoroutineGroups, error) {
 		return nil, fmt.Errorf("%w: provider returned no goroutines", errSnapshotUnavailable)
 	}
 	return resp.Goroutines, nil
+}
+
+// NodePlatformAuth mirrors the provider's block of the same name.
+type NodePlatformAuth struct {
+	Mode      string   `json:"mode"`
+	State     string   `json:"state"`
+	Verified  uint64   `json:"verified"`
+	Failed    uint64   `json:"failed"`
+	Reason    string   `json:"reason,omitempty"`
+	Unchecked []string `json:"unchecked,omitempty"`
 }
 
 // NodeTlsHello mirrors the provider's block of the same name.

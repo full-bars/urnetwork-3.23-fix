@@ -268,6 +268,7 @@ var controlKeys = map[string]bool{
 	"ip_version":                  true,
 	"h1_plus":                     true,
 	"tls_hello":                   true,
+	"platform_auth":               true,
 	"dns_servers":                 true,
 	"dns_backup":                  true,
 	"connection_region":           true,

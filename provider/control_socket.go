@@ -566,6 +566,7 @@ var liveEffectKeys = map[string]bool{
 	"h3_datagram":                 true,
 	"h3_datagram_send":            true,
 	"tls_hello":                   true,
+	"platform_auth":               true,
 	"dns_servers":                 true,
 	"dns_backup":                  true,
 	"connection_region":           true,
@@ -651,6 +652,10 @@ func validateControlValue(key, value string) error {
 		}
 		if _, err := connect.ParseIngressCountryCode(value); err != nil {
 			return err
+		}
+	case "platform_auth":
+		if _, ok := canonicalPlatformAuthValue(value); !ok {
+			return fmt.Errorf("platform_auth: must be default, on or off (got %q)", value)
 		}
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
@@ -889,6 +894,11 @@ func applyLiveDefault(key string, scoped ...*controlState) error {
 		// is the only way to keep the parrot off across a restart, and a clear
 		// is the way to follow the environment again.
 		return applyLiveSideEffect(key, resolveTlsHelloName(state))
+	}
+	if key == "platform_auth" {
+		// Clearing hands the decision back to URNETWORK_PLATFORM_AUTH, or the
+		// default.
+		return applyLiveSideEffect(key, resolvePlatformAuth(state))
 	}
 	if key == "proxy_ipv6_probe" {
 		// Clearing hands the decision back to URNETWORK_PROXY_IPV6_PROBE (or the
@@ -1145,6 +1155,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// off), so the state file and older readers see one vocabulary.
 		if req.Key == "tls_hello" {
 			req.Value, _ = canonicalTlsHelloValue(req.Value)
+		}
+		if req.Key == "platform_auth" {
+			req.Value, _ = canonicalPlatformAuthValue(req.Value)
 		}
 		// Canonicalize profile aliases — v4/v8 pass validation but must
 		// be stored as turbo-v4/turbo-v8 so startup code understands them.
@@ -1849,6 +1862,17 @@ var applyLiveSideEffect = func(key, value string) error {
 			consequence = "present the Chrome hello"
 		}
 		tlog("⚙️ [control] applied tls_hello=%s (was %s) — new connections %s; open ones keep theirs\n", onOff(chrome), onOff(previous), consequence)
+	case "platform_auth":
+		// read at each dial, so open connections keep going until they dial
+		// again
+		canonical, ok := canonicalPlatformAuthValue(value)
+		if !ok {
+			canonical = resolvePlatformAuth(nil)
+		}
+		if check := globalPlatformAuth.Load(); check != nil {
+			check.setValue(canonical)
+			tlog("⚙️ [control] applied platform_auth=%s (new connections; open ones keep going until they reconnect)\n", canonical)
+		}
 	case "ip_version":
 		return applyIpVersion(value)
 	case "proxy_target_family":
@@ -2216,6 +2240,11 @@ func applyStartupSettings(state *controlState, shared bool) {
 	// so this is enough to make a restart's dials follow the setting.
 	if err := applyLiveSideEffect("tls_hello", resolveTlsHelloName(state)); err != nil {
 		tlog("[control] failed to apply tls_hello: %s\n", err)
+	}
+	// platform_auth is replayed in both directions too, from the state or
+	// URNETWORK_PLATFORM_AUTH.
+	if err := applyLiveSideEffect("platform_auth", resolvePlatformAuth(state)); err != nil {
+		tlog("[control] failed to apply platform_auth: %s\n", err)
 	}
 	// The DNS keys are replayed in both directions, defaults included.
 	if err := applyLiveSideEffect("dns_servers", dnsServersValue(state)); err != nil {

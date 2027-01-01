@@ -156,6 +156,8 @@ var controlKeyCanonical = map[string]string{
 	"baseline_recorder":           "baseline",
 	"smart_dialer":                "smart_dialer",
 	"h3":                          "h3",
+	"platform-auth":               "platform_auth",
+	"platform_auth":               "platform_auth",
 	"tls-hello":                   "tls_hello",
 	"tls_hello":                   "tls_hello",
 	"dns-servers":                 "dns_servers",
@@ -366,6 +368,12 @@ func validateControlValue(canonicalKey, value string) error {
 	case "connection_region":
 		if _, err := connect.ParseIngressCountryCode(value); err != nil {
 			return fmt.Errorf("connection-region: %w", err)
+		}
+	case "platform_auth":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "default", "on", "off":
+		default:
+			return fmt.Errorf("platform-auth: must be default, on or off, got %q", value)
 		}
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {

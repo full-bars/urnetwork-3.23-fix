@@ -396,6 +396,8 @@ func providerExtraMetrics() string {
 	fmt.Fprintf(&b, "# TYPE urnet_tls_hello_info gauge\n")
 	fmt.Fprintf(&b, "urnet_tls_hello_info{hello=%s,chrome_version=%s} 1\n", connect.PrometheusLabelValue(tlsHello), connect.PrometheusLabelValue(strconv.Itoa(tlsHelloChromeVersion)))
 
+	writePlatformAuthMetrics(&b)
+
 	// --- Startup diagnostics (crash/restart/upgrade) ---
 	startupDiag.mu.Lock()
 	wasClean := startupDiag.cleanShutdown

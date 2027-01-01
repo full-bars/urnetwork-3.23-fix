@@ -321,6 +321,7 @@ func TestControlClient_AllKeysCanonicalizationAndValidation(t *testing.T) {
 		{"smart-dialer", "smart_dialer", "on"},
 		{"h3", "h3", "on"},
 		{"tls-hello", "tls_hello", "on"},
+		{"platform-auth", "platform_auth", "on"},
 		{"dns-servers", "dns_servers", "192.0.2.53"},
 		{"dns-backup", "dns_backup", "off"},
 		{"connection-region", "connection_region", "ir"},
