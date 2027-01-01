@@ -70,7 +70,7 @@ type apiRouteCounters struct {
 	rxBytes  atomic.Uint64
 
 	latencyNanos atomic.Uint64
-	buckets      [len(apiRouteLatencyBuckets)]atomic.Uint64
+	buckets      [len(apiRouteLatencyBuckets) + 1]atomic.Uint64
 }
 
 type apiRouteStats struct {
@@ -105,12 +105,15 @@ func (self *apiRouteStats) record(
 		counters.txBytes.Add(uint64(max(0, txByteCount)))
 		counters.rxBytes.Add(uint64(max(0, rxByteCount)))
 		counters.latencyNanos.Add(uint64(max(0, duration)))
+		// the last bucket takes what is over every bound
+		bucket := len(apiRouteLatencyBuckets)
 		for i, bound := range apiRouteLatencyBuckets {
 			if duration <= bound {
-				counters.buckets[i].Add(1)
+				bucket = i
 				break
 			}
 		}
+		counters.buckets[bucket].Add(1)
 	case errors.Is(ctx.Err(), context.Canceled):
 		counters.canceled.Add(1)
 	default:
@@ -130,6 +133,9 @@ type ApiRouteSnapshot struct {
 	TxBytes    uint64        `json:"tx_bytes"`
 	RxBytes    uint64        `json:"rx_bytes"`
 	LatencySum time.Duration `json:"latency_sum_nanos"`
+	// the answers in the latency buckets, which is Ok outside a scrape that
+	// fell inside a record
+	LatencyCount uint64 `json:"-"`
 	// answers at or under each bound of apiRouteLatencyBuckets, cumulative
 	buckets [len(apiRouteLatencyBuckets)]uint64
 }
@@ -162,10 +168,15 @@ func (self *apiRouteStats) snapshot() []ApiRouteSnapshot {
 				continue
 			}
 			total := uint64(0)
+			// the count comes from the same loads as the buckets, so a
+			// record between them cannot put a bucket over it
 			for i := range counters.buckets {
 				total += counters.buckets[i].Load()
-				row.buckets[i] = total
+				if i < len(row.buckets) {
+					row.buckets[i] = total
+				}
 			}
+			row.LatencyCount = total
 			rows = append(rows, row)
 		}
 	}
@@ -222,8 +233,8 @@ func writeApiRouteMetrics(w io.Writer, rows []ApiRouteSnapshot) {
 		for i, bound := range apiRouteLatencyBuckets {
 			fmt.Fprintf(w, "urnet_api_route_latency_seconds_bucket{%s,le=\"%g\"} %d\n", labels, bound.Seconds(), row.buckets[i])
 		}
-		fmt.Fprintf(w, "urnet_api_route_latency_seconds_bucket{%s,le=\"+Inf\"} %d\n", labels, row.Ok)
+		fmt.Fprintf(w, "urnet_api_route_latency_seconds_bucket{%s,le=\"+Inf\"} %d\n", labels, row.LatencyCount)
 		fmt.Fprintf(w, "urnet_api_route_latency_seconds_sum{%s} %g\n", labels, row.LatencySum.Seconds())
-		fmt.Fprintf(w, "urnet_api_route_latency_seconds_count{%s} %d\n", labels, row.Ok)
+		fmt.Fprintf(w, "urnet_api_route_latency_seconds_count{%s} %d\n", labels, row.LatencyCount)
 	}
 }

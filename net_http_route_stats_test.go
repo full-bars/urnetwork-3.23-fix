@@ -133,3 +133,64 @@ func TestClientStrategyRecordsApiRoutes(t *testing.T) {
 		}
 	}
 }
+
+// A scrape can read the counters while a request is being recorded. The finite
+// buckets never pass +Inf and the count, whatever it catches.
+func TestApiRouteHistogramStaysMonotonic(t *testing.T) {
+	stats := &apiRouteStats{}
+	dialer := &clientDialer{description: "normal"}
+	check := func(rows []ApiRouteSnapshot) {
+		for _, row := range rows {
+			previous := uint64(0)
+			for _, bucket := range row.buckets {
+				if bucket < previous {
+					t.Fatalf("buckets %v", row.buckets)
+				}
+				previous = bucket
+			}
+			if row.LatencyCount < previous {
+				t.Fatalf("buckets %v pass the count %d", row.buckets, row.LatencyCount)
+			}
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 200000 {
+			stats.record(context.Background(), dialer, false, nil, time.Duration(i%12)*time.Second, 0, 0)
+		}
+	}()
+	count := uint64(0)
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+		rows := stats.snapshot()
+		check(rows)
+		if 0 < len(rows) {
+			if rows[0].LatencyCount < count {
+				t.Fatalf("the count went back from %d to %d", count, rows[0].LatencyCount)
+			}
+			count = rows[0].LatencyCount
+		}
+	}
+	if count != 200000 {
+		t.Fatalf("count = %d", count)
+	}
+
+	// what a scrape between the two halves of a record sees: the bucket
+	// counted, the outcome not yet
+	stats = &apiRouteStats{}
+	stats.record(context.Background(), dialer, false, nil, time.Millisecond, 0, 0)
+	stats.routes[apiRouteOf(dialer)][0].buckets[0].Add(1)
+	check(stats.snapshot())
+	var body strings.Builder
+	writeApiRouteMetrics(&body, stats.snapshot())
+	for _, want := range []string{`le="+Inf"} 2`, `urnet_api_route_latency_seconds_count{route="normal",egress="direct"} 2`} {
+		if !strings.Contains(body.String(), want) {
+			t.Fatalf("missing %q in\n%s", want, body.String())
+		}
+	}
+}
