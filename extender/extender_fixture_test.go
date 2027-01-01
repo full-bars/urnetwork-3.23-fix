@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -163,6 +165,9 @@ func newDestination(t *testing.T) *destination {
 		held:            make(chan struct{}),
 	}
 	server := &http.Server{
+		// The stand-in's own handshake errors name a loopback address. The log
+		// tests read the process log to see what the extender writes there.
+		ErrorLog: log.New(io.Discard, "", 0),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			dest.requestCount.add()
 			switch req.URL.Path {

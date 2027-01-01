@@ -358,3 +358,22 @@ func TestExtenderHandlerPanicLogsWhereAndNoClientAddress(t *testing.T) {
 		conn.Close()
 	})
 }
+
+// The destination stand-in writes nothing to the process log, even for a
+// client that leaves in the middle of a handshake.
+func TestDestinationHandshakeErrorStaysOutOfTheProcessLog(t *testing.T) {
+	processLog := captureTestProcessLog(t)
+	dest := newDestination(t)
+	conn, err := net.Dial("tcp4", dest.familyAddresses["tcp4"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("not a handshake\n")); err != nil {
+		t.Fatal(err)
+	}
+	// the server closes after it has reported the handshake
+	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	io.Copy(io.Discard, conn)
+	testExpectLogHoldsNone(t, processLog, "TLS handshake error")
+}
