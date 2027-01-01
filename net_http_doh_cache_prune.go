@@ -16,8 +16,10 @@ import (
 )
 
 // Keeps r as the answer of q, evicting what is due and what the size bound has
-// no room for first.
+// no room for first. An answer that replaces q's takes its place.
 func (self *DohCache) storeLocked(q DohKey, r *DohResult, now time.Time) {
+	// first, so that a replacement evicts no other answer
+	delete(self.queryResultExpiration, q)
 	self.pruneCacheLocked(now, 1)
 	self.queryResultExpiration[q] = r
 	self.armPruneLocked(r.pruneTime(self.settings.MissExpiration))

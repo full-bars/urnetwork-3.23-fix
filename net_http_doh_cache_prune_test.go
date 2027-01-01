@@ -157,3 +157,39 @@ func testDohClosedCacheWithTimer(t *testing.T) (weak.Pointer[DohCache], *time.Ti
 	cache.Close()
 	return weak.Make(cache), cache.pruneTimer.timer
 }
+
+// Replacing an answer that is still kept takes no other answer's place.
+func TestDohCacheReplaceKeepsTheOtherAnswer(t *testing.T) {
+	for _, c := range []struct {
+		label string
+		// how long the replaced answer has left
+		left time.Duration
+	}{
+		{"fresh, as a refresh replaces it", time.Minute},
+		{"expired and stale-usable", -time.Second},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			settings := testDohAnswerSettings(DohFormatWire, testDohAnswerFirstUrl)
+			settings.CacheMaxEntries = 2
+			cache := NewDohCache(settings)
+			defer cache.Close()
+			answer := func(age time.Duration, left time.Duration) *DohResult {
+				now := time.Now()
+				return &DohResult{
+					Time:            now.Add(-age),
+					AddrExpirations: map[netip.Addr]time.Time{testDohAnswerAddr: now.Add(left)},
+				}
+			}
+			older := NewDohKey("A", "older.example")
+			replaced := NewDohKey("A", "replaced.example")
+			cache.stateLock.Lock()
+			defer cache.stateLock.Unlock()
+			cache.storeLocked(older, answer(2*time.Minute, time.Hour), time.Now())
+			cache.storeLocked(replaced, answer(time.Minute, c.left), time.Now())
+			cache.storeLocked(replaced, answer(0, time.Hour), time.Now())
+			if _, ok := cache.queryResultExpiration[older]; !ok || len(cache.queryResultExpiration) != 2 {
+				t.Errorf("the other answer kept %t, %d answers", ok, len(cache.queryResultExpiration))
+			}
+		})
+	}
+}
