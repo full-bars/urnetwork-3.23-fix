@@ -330,9 +330,11 @@ func maxConcurrentHttpRequests(settings *DohSettings) int {
 // operator serves DoH under (DohTlsServerName): net/http would hand an ip
 // addressed server no name at all, and verify it against the address.
 func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFunction, tlsNameCounts *dohTlsNameCounts) *http.Client {
+	// few of the dials that ended requests leave go on (net_http_doh_left_dials.go)
+	leftDials := &dohLeftDials{}
 	tr := &http.Transport{
 		// plain http urls only: every https dial is DialTLSContext's, below
-		DialContext: dialContext,
+		DialContext: leftDials.dialContext(dialContext),
 		// keep the (typically single) DoH connection pooled across bursts so lookups don't
 		// re-pay a TCP+TLS handshake over the tunnel
 		IdleConnTimeout: 5 * time.Minute,
@@ -401,7 +403,7 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 	// after its connections end (dohHeldDial).
 	tlsTimeout := settings.TlsTimeout
 	namedTlsTimeout := settings.NamedTlsTimeout
-	tr.DialTLSContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+	tr.DialTLSContext = leftDials.dialContext(func(ctx context.Context, network string, address string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
 			host = address
@@ -500,7 +502,7 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		tlsNameCounts.nameless.Add(1)
 		log.Infof("[doh]tls %s: the handshake under %s ended before the server's hello (%v); answered without a name", host, tlsServerName, namedErr)
 		return tlsConn, nil
-	}
+	})
 	httpClient := &http.Client{
 		Timeout:       settings.RequestTimeout,
 		Transport:     tr,
@@ -2449,7 +2451,7 @@ func dohQueryJson(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	params.Add("type", recordType)
 	requestUrl := fmt.Sprintf("%s?%s", dohUrl, params.Encode())
 
-	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
+	request, err := http.NewRequestWithContext(&dohRequestContext{Context: untracedContext(ctx)}, "GET", requestUrl, nil)
 	if err != nil {
 		return result
 	}
@@ -2580,7 +2582,7 @@ func dohQueryWire(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	}
 	requestUrl := fmt.Sprintf("%s?dns=%s", dohUrl, base64.RawURLEncoding.EncodeToString(wire))
 
-	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
+	request, err := http.NewRequestWithContext(&dohRequestContext{Context: untracedContext(ctx)}, "GET", requestUrl, nil)
 	if err != nil {
 		return result
 	}
@@ -2621,7 +2623,7 @@ func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string
 	}
 	requestUrl := fmt.Sprintf("%s?dns=%s", dohUrl, base64.RawURLEncoding.EncodeToString(wire))
 
-	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
+	request, err := http.NewRequestWithContext(&dohRequestContext{Context: untracedContext(ctx)}, "GET", requestUrl, nil)
 	if err != nil {
 		return nil, false, false
 	}
