@@ -304,7 +304,8 @@ The platform may be down, so wait a few minutes first. Then check your internet 
 
 - Check that the host can reach port 443 of `1.1.1.1` or `9.9.9.10`.
 - Keep the backup servers on (`urnet-tools set dns-backup on`).
-- In China, Iran, Kazakhstan or Russia, set the connection region (`urnet-tools set connection-region <cn|ir|kz|ru>`). It does not hide the provider. See [Configuration](Configuration).
+- In China, Kazakhstan or Russia, set the connection region (`urnet-tools set connection-region <cn|kz|ru>`). It does not hide the provider. See [Configuration](Configuration).
+- In Iran: in tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. To add one, use its IP address, for example: urnet-tools set dns-servers https://192.0.2.10/dns-query (put your server's address in place of 192.0.2.10; its certificate must cover that address). With the region off, the provider can fall back to plain DNS, which your network can read.
 - Name a server that works on your network with `urnet-tools set dns-servers <list>`.
 - Watch `urnet_doh_plain_dns_fallback_total` to see if it still rises.
 

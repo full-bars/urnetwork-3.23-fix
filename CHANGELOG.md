@@ -67,10 +67,11 @@
 ### Connection region and recovery
 
 - **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH only, with the region's DoH servers ahead of the defaults (cn, ru). There is no plain DNS fallback, and plain servers in `dns_servers` are ignored for these names with a warning. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
+- **Iran warning for `connection-region`.** In tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. To add one, use its IP address, for example: urnet-tools set dns-servers https://192.0.2.10/dns-query (put your server's address in place of 192.0.2.10; its certificate must cover that address). With the region off, the provider can fall back to plain DNS, which your network can read.
 - **New `connection_recovery` setting.** `urnet-tools set connection-recovery on` lets sign-in and API requests go through an extender when a direct connection fails. Off by default. The tool first says what a relay learns. Turning it off ends such requests at once. Proxy slots, platform transports and the extender activation never use it. With `--all-operators`, each operator needs its own permission.
 - **An unreadable region never becomes off.** The provider still starts, uses encrypted DNS only for the platform names and says so. A region on the base install also covers the `--all-operators` children.
 - **A node that cannot get online says so.** The log (once for an outage), `urnet-tools status` and `top` say what failed, which settings to try and what each one reveals.
-- **Regional DNS lists follow upstream connect.** `ir` is Shecan and Electro. `kz` is Cloudflare and Quad9 (was Google). `ru` uses NSDI's recursive resolvers. `tr` and `tm` have no list.
+- **Regional plain DNS lists are updated.** `ir` lists Shecan and Electro. `kz` lists Cloudflare and Quad9 (was Google). `ru` lists the NSDI recursive resolvers. `tr` and `tm` have no list. These are plain DNS servers, and `connection-region` does not use them for platform names. With `ir` or `kz`, platform names use the default DoH servers.
 
 ### Extender
 
