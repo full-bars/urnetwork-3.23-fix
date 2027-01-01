@@ -553,6 +553,11 @@ type DohCache struct {
 	// A/AAAA split, multi-client dups) coalesce onto one resolution (single-flight). guarded
 	// by stateLock.
 	inflight map[DohKey]*dohFlight
+	// drops expired answers while nothing is stored, and the moment it is
+	// armed for, zero when it is not (net_http_doh_cache_prune.go). Guarded by
+	// stateLock.
+	pruneTimer     *releasableTimer
+	pruneTimerTime time.Time
 
 	// stats ranks DoH servers by recent success so the fan-out order favors fast/recently
 	// healthy servers; shared by the remote + local clients (one DohCache view).
@@ -1165,6 +1170,11 @@ func (self *DohCache) forwardRaw(
 func (self *DohCache) Close() {
 	self.closeOnce.Do(func() {
 		self.lifecycleCancel()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.closePruneLocked()
+		}()
 		self.httpClient.CloseIdleConnections()
 		self.localHttpClient.CloseIdleConnections()
 		for _, held := range self.heldDials {
@@ -1578,8 +1588,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 
-			self.pruneCacheLocked(now, 1)
-			self.queryResultExpiration[q] = r
+			self.storeLocked(q, r, now)
 		}()
 	}
 
