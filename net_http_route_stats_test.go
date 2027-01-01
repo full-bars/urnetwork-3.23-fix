@@ -194,3 +194,12 @@ func TestApiRouteHistogramStaysMonotonic(t *testing.T) {
 		}
 	}
 }
+
+// The bytes sent are the declared body length, and the help says so.
+func TestApiRouteByteHelpSaysDeclaredLength(t *testing.T) {
+	var body strings.Builder
+	writeApiRouteMetrics(&body, nil)
+	if !strings.Contains(body.String(), "declared request body length") {
+		t.Fatalf("help:\n%s", body.String())
+	}
+}

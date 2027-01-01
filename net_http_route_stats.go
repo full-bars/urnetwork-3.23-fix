@@ -122,7 +122,9 @@ func (self *apiRouteStats) record(
 }
 
 // ApiRouteSnapshot is what one route carried since the process started. Bytes
-// are the request and response bodies of answered requests, not wire bytes.
+// are of answered requests, not wire bytes: TxBytes is the declared request
+// body length, which counts nothing for an unknown length and all of it for a
+// body the server stopped early, and RxBytes the response body read.
 // Latency is from the start of an attempt to the end of its answer.
 type ApiRouteSnapshot struct {
 	Route      string        `json:"route"`
@@ -220,7 +222,7 @@ func writeApiRouteMetrics(w io.Writer, rows []ApiRouteSnapshot) {
 				row.Route, row.Egress, outcome.name, outcome.value)
 		}
 	}
-	io.WriteString(w, "# HELP urnet_api_route_payload_bytes_total Body bytes of answered platform API requests.\n"+
+	io.WriteString(w, "# HELP urnet_api_route_payload_bytes_total Bytes of answered platform API requests: tx is the declared request body length, rx the response body read.\n"+
 		"# TYPE urnet_api_route_payload_bytes_total counter\n")
 	for _, row := range rows {
 		fmt.Fprintf(w, "urnet_api_route_payload_bytes_total{route=\"%s\",egress=\"%s\",dir=\"tx\"} %d\n", row.Route, row.Egress, row.TxBytes)

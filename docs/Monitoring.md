@@ -473,7 +473,7 @@ A route is the kind of dial that carried a request to the platform API. The labe
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `urnet_api_route_requests_total` | counter | `route`, `egress`, `outcome` | Attempts. `ok` means an answer of any HTTP status came back. `error` means it did not. `canceled` means the provider stopped the attempt, for example because another route answered first |
-| `urnet_api_route_payload_bytes_total` | counter | `route`, `egress`, `dir` | Body bytes of answered requests. Headers, handshakes and failed attempts are not counted |
+| `urnet_api_route_payload_bytes_total` | counter | `route`, `egress`, `dir` | Bytes of answered requests. `tx` is the declared length of the request body: it is 0 when the length is unknown, and the full length when the server stopped the upload early. `rx` is the response body read. Headers, handshakes and failed attempts are not counted |
 | `urnet_api_route_latency_seconds` | histogram | `route`, `egress` | Time from the start of an attempt to the end of its answer. Only answered attempts count |
 
 With `platform_auth on`, a checked host is never tried on `alt_h3` or `alt_whodis`. One request can be tried on more than one route, so the attempts are more than the requests. A route that loses most races shows a latency of only the races it won. The platform carriers (H1, H3 and the DNS carriers) are counted by `urnet_transport_*`, not here.
