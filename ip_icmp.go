@@ -617,7 +617,7 @@ func (self *IcmpSequence) receivePacket(packet []byte) {
 		MessagePoolReturn(packet)
 		return
 	}
-	self.replyKey.deliver(self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
+	self.replyKey.deliver(nil, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 	MessagePoolReturn(packet)
 }
 

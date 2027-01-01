@@ -5464,3 +5464,20 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Files Modified**: `log_quiet.go` and `backend_health.go` (new), `net_http.go`, `transfer_contract_manager.go`, `transfer.go`, `message_pool.go`, `proxy_health.go`, `provider/log_level.go` (new), `provider/main.go`, `provider/control_socket.go`, `provider/control_state.go`, `internal/urnettools`.
 
 **Sync notes**: keep the `QuietLog()` gates around the hidden lines, keep `noteBackendRequest` at the end of `httpSerial` and `HttpParallel`, and never gate an error or state change line.
+
+## Refused TCP returns are sent again (2027-01-01)
+
+**Purpose**: The provider's user-space TCP never resends. A return that the client's send queue refused after `WriteTimeout` was lost, and the download on that connection stalled for good. This helps clients on slow, filtered or mobile paths.
+
+**Files Modified**: `ip.go`, `ip_reply_key.go`, `ip_icmp.go`.
+
+**Behavior**:
+- Data, FIN, SYN+ACK and pure ACK packets from a flow's own goroutines are offered again until the send queue takes them, or the flow, client or provider ends. `ReturnSendRetryTimeout` (10 ms) is the pacing floor.
+- After the origin closes or fails, the flow is canceled only when its queued packets are sent.
+- A canceled flow (idle timeout, client reset, dead client sweeper, closed nat) drops what is queued and sends no reset, as upstream does.
+- When the upload side ends the flow (client FIN, or a failed or timed out write to the origin), the client still gets the queued packets and the reset, one attempt each. The rest is dropped after `TcpBufferSettings.WriteTimeout`.
+- After `RemoteUserNatProvider.Close`, nothing more is sent.
+- A dead client is still released: the flow's idle timeout and the dead client sweeper cancel the flow.
+- UDP and ICMP returns, and `RemoteUserNatProvider.Receive`, make one attempt.
+
+**Sync notes**: upstream has its own retry (`retryReturnSend`, provider return queues) and TCP return recovery (`ip_tcp_return_recovery.go`). Take theirs when it is ported. Do not pass the flow context to `SendWithTimeout` as `Ctx`: here a canceled send cancels the whole send sequence.
