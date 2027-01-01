@@ -4147,23 +4147,15 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 	// this flow, never on a shared receive callback, so the wait slows only
 	// what this flow returns. A wait that the client's close ends sends
 	// nothing, as a canceled send does.
-	limiterCtx, cancelLimiter := context.WithCancel(self.client.Ctx())
-	defer cancelLimiter()
-	if retryCtx != nil {
-		stop := context.AfterFunc(retryCtx, cancelLimiter)
-		defer stop()
-		if retryCtx.Err() != nil {
-			return
-		}
+	if retryCtx != nil && retryCtx.Err() != nil {
+		return
 	}
-	if self.returnCtx != nil {
-		stop := context.AfterFunc(self.returnCtx, cancelLimiter)
-		defer stop()
-		if self.returnCtx.Err() != nil {
-			return
-		}
+	if self.returnCtx != nil && self.returnCtx.Err() != nil {
+		return
 	}
-	if self.settings != nil && !self.settings.ShareLimiter.Wait(limiterCtx, ByteCount(len(packet))) {
+	// The links that cancel a limiter wait allocate, and every return passes
+	// here, so they are made only when there is a limiter.
+	if self.settings != nil && self.settings.ShareLimiter != nil && !self.waitShareLimiter(retryCtx, len(packet)) {
 		return
 	}
 
@@ -4225,6 +4217,28 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 		MessagePoolReturn(frame.MessageBytes)
 	}
 
+}
+
+// waitShareLimiter waits for the share limiter to admit n bytes. The flow, the
+// provider or the client ending ends the wait, and nothing is then sent.
+func (self *RemoteUserNatProvider) waitShareLimiter(retryCtx context.Context, n int) bool {
+	limiterCtx, cancelLimiter := context.WithCancel(self.client.Ctx())
+	defer cancelLimiter()
+	if retryCtx != nil {
+		stop := context.AfterFunc(retryCtx, cancelLimiter)
+		defer stop()
+		if retryCtx.Err() != nil {
+			return false
+		}
+	}
+	if self.returnCtx != nil {
+		stop := context.AfterFunc(self.returnCtx, cancelLimiter)
+		defer stop()
+		if self.returnCtx.Err() != nil {
+			return false
+		}
+	}
+	return self.settings.ShareLimiter.Wait(limiterCtx, ByteCount(n))
 }
 
 // retryReturnSend offers a refused return again until the send queue takes it,
