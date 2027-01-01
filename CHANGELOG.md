@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v3.23.0-fix.39.0] - 2027-01-01
+
 
 ### Provider traffic
 
