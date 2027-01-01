@@ -177,6 +177,9 @@ Key variables:
 ### Extender carrier stopped
 The provider binds a stopped carrier again by itself. Look for `ended and will be rebuilt` and then `is serving again` (`grep 🌉 ` in the logs). Act only if the lines repeat. See [Log Reference](LOG_REFERENCE.md).
 
+### DNS over HTTPS
+A DoH body counts only when it answers the question asked (`net_http_doh_answer.go`). Anything else is that server's failure. A truncated answer without a record of the asked type is a failure, not "no address".
+
 ## Documentation Index
 
 | Doc | Covers |

@@ -2465,8 +2465,20 @@ func dohQueryJson(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	if response.StatusCode != http.StatusOK {
 		return result
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxDohResponseBytes))
 	if err != nil {
+		return result
+	}
+	var qType dnsmessage.Type
+	switch recordType {
+	case "A":
+		qType = dnsmessage.TypeA
+	case "AAAA":
+		qType = dnsmessage.TypeAAAA
+	case "TXT":
+		qType = dnsmessage.TypeTXT
+	}
+	if !dohJsonResponseAnswers(data, name, qType) {
 		return result
 	}
 
@@ -2496,7 +2508,8 @@ func dohQueryJson(ctx context.Context, httpClient *http.Client, dohUrl string, r
 		}
 	}
 	if len(result.AddrTtls) == 0 && len(result.Txts) == 0 {
-		result.Miss = true
+		// what was cut off says what the name has
+		result.Miss = !dohResponse.TC
 	}
 	return result
 }
@@ -2581,8 +2594,8 @@ func dohQueryWire(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	if response.StatusCode != http.StatusOK {
 		return result
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil {
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxDohResponseBytes))
+	if err != nil || !dohResponseAnswers(data, wire) {
 		return result
 	}
 	return parseDohWire(data, qType)
@@ -2622,8 +2635,8 @@ func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string
 	if response.StatusCode != http.StatusOK {
 		return nil, false, false
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil {
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxDohResponseBytes))
+	if err != nil || !dohResponseAnswers(data, wire) {
 		return nil, false, false
 	}
 	var parser dnsmessage.Parser
@@ -2640,7 +2653,9 @@ func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string
 }
 
 // parseDohWire parses an RFC 8484 wire-format DNS response, extracting the A or AAAA answers
-// matching qType. NXDOMAIN -> Miss; other non-success RCODEs -> failure (empty, not Miss).
+// matching qType. NXDOMAIN, and a NOERROR with no matching answer, is a Miss; other non-success
+// RCODEs are a failure (empty, not Miss), and so is a truncated NOERROR with no matching answer:
+// what was cut off says what the name has.
 func parseDohWire(data []byte, qType dnsmessage.Type) *dohQueryResult {
 	result := newDohQueryResult()
 
@@ -2703,7 +2718,7 @@ func parseDohWire(data []byte, qType dnsmessage.Type) *dohQueryResult {
 		}
 	}
 	if len(result.AddrTtls) == 0 && len(result.Txts) == 0 {
-		result.Miss = true
+		result.Miss = !header.Truncated
 	}
 	return result
 }
