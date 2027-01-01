@@ -15,10 +15,11 @@ import subprocess
 import tempfile
 import unittest
 
+from installer_testlib import DASH
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = "scripts/Provider_Install_Linux.sh"
-# run the installer code with dash where it is installed, as Debian and Ubuntu do
-SHELL = shutil.which("dash") or "sh"
+SHELL = DASH
 
 
 def subshell_fn(name):
@@ -50,8 +51,6 @@ def base_env(mock):
     for tool in ("sh", "dash", "sed", "head", "awk", "cat", "grep"):
         executable = shutil.which(tool)
         if executable is None:
-            if tool == "dash":
-                continue
             raise RuntimeError(f"missing test dependency: {tool}")
         (mock / tool).symlink_to(executable)
 

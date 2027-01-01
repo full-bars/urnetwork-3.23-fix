@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check what a refused, failed or interrupted Linux install leaves behind.
 
-Nothing here touches a real service. rc-service, rc-update, systemctl and id are
-shell functions, and every path is inside a temp directory.
+Nothing here touches a real service. rc-service and rc-update are stub commands,
+systemctl and id are shell functions, and every path is inside a temp directory.
 """
 import os
 from pathlib import Path
@@ -11,9 +11,10 @@ import subprocess
 import tempfile
 import unittest
 
+from installer_testlib import DASH, write_command
+
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
-# run the installer code with dash where it is installed, as Debian and Ubuntu do
-SHELL = shutil.which("dash") or "sh"
+SHELL = DASH
 SCRIPT = INSTALLER.read_text()
 
 
@@ -32,25 +33,29 @@ def function(name):
             return body
 
 
+# the service: running while $ROOT/running exists. It starts the command that
+# the init script names, and records which binary that was.
+RC_SERVICE = r'''
+echo "$2" >> "$ROOT/rc-calls"
+case "$2" in
+    status) [ -f "$ROOT/running" ] ;;
+    stop) rm -f "$ROOT/running" ;;
+    start | restart)
+        service_command="$(sed -n 's/^command="\(.*\)"$/\1/p' "$ROOT/init.d")"
+        [ -f "$service_command" ] || exit 1
+        cat "$service_command" > "$ROOT/running" ;;
+esac
+'''
+RC_UPDATE = '[ "${FAIL:-}" != rc-update ]'
+# a service that refuses to start and accepts every other action
+RC_SERVICE_CANNOT_START = 'case "$2" in start) exit 1 ;; esac'
+
 PRELUDE = r'''
 pr_info() { fmt="$1"; shift; printf "INFO: $fmt\n" "$@"; }
 pr_warn() { fmt="$1"; shift; printf "WARN: $fmt\n" "$@"; }
 pr_err() { fmt="$1"; shift; printf "ERROR: $fmt\n" "$@"; }
 id() { case "$1" in -u) echo 0 ;; -un) echo root ;; esac; }
-# the service: running while $ROOT/running exists. It starts the command that
-# the init script names, and records which binary that was.
-rc-service() {
-    echo "$2" >> "$ROOT/rc-calls"
-    case "$2" in
-        status) [ -f "$ROOT/running" ] ;;
-        stop) rm -f "$ROOT/running" ;;
-        start | restart)
-            service_command="$(sed -n 's/^command="\(.*\)"$/\1/p' "$openrc_initd_file")"
-            [ -f "$service_command" ] || return 1
-            cat "$service_command" > "$ROOT/running" ;;
-    esac
-}
-rc-update() { [ "${FAIL:-}" != rc-update ]; }
+PATH="$ROOT/bin:$PATH"
 systemctl() { echo "$*" >> "$ROOT/systemctl-calls"; }
 ensure_extender_cap() { :; }
 report_extender_port() { :; }
@@ -159,6 +164,8 @@ class FailedUpdate(unittest.TestCase):
         self.legacy = self.home / ".local/share/urnetwork-provider"
         self.tree = self.root / "lib/urnetwork-provider"
         self.init = self.root / "init.d"
+        write_command(self.root / "bin", "rc-service", RC_SERVICE)
+        write_command(self.root / "bin", "rc-update", RC_UPDATE)
 
     def install_tree(self, tree, running=True):
         (tree / "bin").mkdir(parents=True)
@@ -308,8 +315,8 @@ do_install
 
     def test_a_service_that_cannot_start_names_the_command(self):
         self.install_tree(self.tree)
-        self.assertNotEqual(self.run_script(
-            'rc-service() { case "$2" in start) return 1 ;; esac; }\ndo_install\n', FAIL="stage"), 0)
+        write_command(self.root / "bin", "rc-service", RC_SERVICE_CANNOT_START)
+        self.assertNotEqual(self.run_script("do_install\n", FAIL="stage"), 0)
         self.assertIn("rc-service urnetwork start", self.output)
 
     def test_an_interrupt_restores_the_openrc_service(self):
@@ -324,8 +331,8 @@ do_install
 
     def test_an_interrupt_that_cannot_restore_says_so(self):
         self.install_tree(self.tree)
-        self.assertNotEqual(self.run_script(
-            'rc-service() { case "$2" in start) return 1 ;; esac; }\ndo_install\n', FAIL="interrupt"), 0)
+        write_command(self.root / "bin", "rc-service", RC_SERVICE_CANNOT_START)
+        self.assertNotEqual(self.run_script("do_install\n", FAIL="interrupt"), 0)
         self.assertNotIn("stays as it was", self.output)
         self.assertIn("rc-service urnetwork start", self.output)
 

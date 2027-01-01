@@ -4,15 +4,15 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
 
+from installer_testlib import DASH
+
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
-# run the installer code with dash where it is installed, as Debian and Ubuntu do
-SHELL = shutil.which("dash") or "sh"
+SHELL = DASH
 
 
 def function(script, name):

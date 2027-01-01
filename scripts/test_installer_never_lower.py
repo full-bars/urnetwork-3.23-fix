@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from installer_testlib import DASH
+
 INSTALLER = Path(__file__).with_name("Provider_Install_Linux.sh")
 
 
@@ -53,7 +55,7 @@ class NeverLower(unittest.TestCase):
             "SYSCTL_ADMIN_DIRS": f"{self.root}/etc",
             "SYSCTL_ETC_CONF": str(self.root / "sysctl.conf"),
         }
-        result = subprocess.run(["sh", "-c", STUBS + helpers() + body, "sh", *args],
+        result = subprocess.run([DASH, "-c", STUBS + helpers() + body, "sh", *args],
                                 env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout

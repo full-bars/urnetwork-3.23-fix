@@ -449,8 +449,27 @@ jobs:
       - name: Gate contract (PQ hybrid + receive_window_byte_count on acks)
         run: go test -count=1 -v -run '^TestModernProviderGate$' .
 
+  # The installer and container script tests, in the Debian image they are written
+  # for: /bin/sh is dash, there is no systemd and no network. The tree is mounted
+  # read-only and the tests run as an ordinary user on a copy of it.
+  installer-tests:
+    name: installer python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Pull the test image
+        run: docker pull python:3-bookworm
+      - name: Run scripts/test_*.py
+        run: |
+          docker run --rm --network none --user 1000:1000 -v "$PWD:/src:ro" -e HOME=/tmp/home -e USER=tester python:3-bookworm \
+            bash -c "mkdir -p /tmp/home && cp -r /src /tmp/work && cd /tmp/work && python3 -m unittest discover -s scripts -p 'test_*.py'"
+
   build-and-push:
-    needs: [test, lint]
+    needs: [test, lint, installer-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

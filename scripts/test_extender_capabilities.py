@@ -7,9 +7,10 @@ import subprocess
 import tempfile
 import unittest
 
+from installer_testlib import DASH
+
 ROOT = Path(__file__).resolve().parents[1]
-# run the installer code with dash where it is installed, as Debian and Ubuntu do
-SHELL = shutil.which("dash") or "sh"
+SHELL = DASH
 SCRIPTS = (
     "scripts/Provider_Install_Linux.sh",
     "docker/scripts/provider_common.sh",
@@ -40,8 +41,6 @@ class ExtenderCapabilityTest(unittest.TestCase):
             for tool in ("sh", "dash", "awk", "cat", "sed"):
                 executable = shutil.which(tool)
                 if executable is None:
-                    if tool == "dash":
-                        continue
                     raise RuntimeError(f"missing test dependency: {tool}")
                 (mock_path / tool).symlink_to(executable)
             env = dict(os.environ, STATE=str(state), CALLS=str(calls), PATH=str(mock_path),

@@ -11,8 +11,11 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+from installer_testlib import DASH, write_command
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "docker" / "scripts"
 SHARED = (SCRIPTS / "provider_common.sh").exists()
@@ -33,6 +36,22 @@ ps() { :; }
 A_SYS_ARCH=test
 """
 
+# The images install jq and the test host may not have it. jwt_verify.sh treats a
+# missing jq as an invalid token. This stub answers its two calls and no others.
+JQ = r"""
+import json, sys
+args = sys.argv[1:]
+data = json.load(sys.stdin)
+if args == ["empty"]:
+    sys.exit(0)
+if len(args) == 2 and args[0] == "-r" and args[1] in (".exp // empty", ".nbf // empty"):
+    value = data.get(args[1].split()[0][1:])
+    if value is not None and value is not False:
+        print(value)
+    sys.exit(0)
+sys.exit("jq stub: unexpected arguments %r" % args)
+"""
+
 
 def script_for(mode):
     if mode == "pelican":
@@ -51,6 +70,7 @@ class Sandbox:
         self.state = self.root / "home" / ".urnetwork"
         self.app.mkdir()
         self.state.mkdir(parents=True)
+        write_command(self.root / "bin", "jq", JQ, interpreter=sys.executable)
         for path in SCRIPTS.glob("*.sh"):
             shutil.copy(path, self.root / path.name)
         name = script_for(mode)
@@ -71,7 +91,7 @@ class Sandbox:
         driver.write_text("set -e\n. ./library.sh\n" + STUBS + body)
         flavor = "nightly" if self.mode == "nightly" else "stable"
         full_env = {
-            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH": str(self.root / "bin") + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME": str(self.root / "home"),
             "SANDBOX": str(self.root),
             "PROVIDER_MODE": self.mode,
@@ -82,7 +102,7 @@ class Sandbox:
         full_env.update(env or {})
         try:
             done = subprocess.run(
-                ["sh", str(driver)], cwd=self.root, env=full_env, text=True,
+                [DASH, str(driver)], cwd=self.root, env=full_env, text=True,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         except subprocess.TimeoutExpired as error:
             output = error.stdout or b""

@@ -6,13 +6,14 @@ the PATH, and the script's two system paths point into the temp directory.
 """
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
+from installer_testlib import DASH
+
 UNINSTALLER = Path(__file__).resolve().parent / "Provider_Uninstall_Linux.sh"
-SHELL = shutil.which("dash") or "sh"
+SHELL = DASH
 
 STUBS = {
     "id": 'case "$1" in -un) echo alice ;; -u) echo 1000 ;; esac\n',

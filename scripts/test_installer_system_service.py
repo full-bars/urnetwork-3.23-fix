@@ -7,14 +7,14 @@ temp path.
 """
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
+from installer_testlib import DASH, write_command
+
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
-# run the installer code with dash where it is installed, as Debian and Ubuntu do
-SHELL = shutil.which("dash") or "sh"
+SHELL = DASH
 SCRIPT = INSTALLER.read_text()
 
 
@@ -114,7 +114,7 @@ system_service_file="$system_unit_dir/urnetwork.service"
 system_request_verbs="restart start stop enable disable uninstall"
 system_request_dir="$ROOT/var/lib/urnetwork-requests"
 system_request_tag="urnet-tools-system-request-1"
-system_systemctl_dirs="/usr/bin /bin"
+system_systemctl_dirs="$ROOT/sysbin"
 system_wait_limit=20
 systemd_booted_dir="$ROOT/run/systemd/system"
 system_unit_marker="# Installed by urnet-tools --system"
@@ -125,6 +125,8 @@ mkdir -p "$install_path" "$system_unit_dir" "$systemd_booted_dir" "$ROOT/user" "
 
 
 def run(script, root):
+    # root units run the systemctl found in system_systemctl_dirs, not one on PATH
+    write_command(Path(root) / "sysbin", "systemctl", "exit 0")
     result = subprocess.run(
         [SHELL, "-c", PRELUDE + "\n" + script],
         env=dict(os.environ, ROOT=str(root)),
@@ -357,6 +359,8 @@ echo "rc=$?"
                 self.assertFalse((Path(tmp) / "etc/systemd/system/urnetwork.service.d").exists())
 
     def test_root_units_use_the_system_systemctl_not_the_users(self):
+        # the harness redirects the lookup, so pin the installer's own value
+        self.assertIn('\nsystem_systemctl_dirs="/usr/bin /bin"\n', SCRIPT)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "bin").mkdir()
@@ -369,7 +373,7 @@ echo "rc=$?"
                 for line in unit.read_text().splitlines():
                     if line.startswith("Exec") and "systemctl" in line:
                         program = line.split("=", 1)[1].lstrip("-").split()[0]
-                        self.assertIn(program, ("/usr/bin/systemctl", "/bin/systemctl"), unit.name)
+                        self.assertEqual(program, str(root / "sysbin/systemctl"), unit.name)
 
     def test_a_failed_root_step_leaves_the_user_service_in_charge(self):
         steps = (
