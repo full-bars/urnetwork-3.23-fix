@@ -3361,6 +3361,7 @@ func (self *SendSequence) Run() {
 		self.cancel()
 		if ackDone != nil {
 			<-ackDone
+			self.drainAcceptedAcks(ackWindow)
 			self.applyAckWindow(ackWindow)
 		}
 
@@ -3458,18 +3459,7 @@ func (self *SendSequence) Run() {
 				if !ok {
 					return
 				}
-				self.sendWindow.observeAdvertisement(ack)
-				if messageId, err := IdFromBytes(ack.MessageId); err == nil {
-					if sequenceNumber, ok := self.resendQueue.ContainsMessageId(messageId); ok {
-						ack := &sequenceAck{
-							messageId:      messageId,
-							sequenceNumber: sequenceNumber,
-							selective:      ack.Selective,
-							tag:            ack.Tag,
-						}
-						ackWindow.Update(ack)
-					}
-				}
+				self.coalesceReceivedAck(ackWindow, ack)
 			}
 		}
 	}, self.cancel)
@@ -4520,9 +4510,25 @@ func (self *SendSequence) setTag(item *sendItem) ([]byte, error) {
 }
 */
 
-// receiveAck applies an ack for `messageId` to the sequence's resend queue.
-// A selective ack defers the item's retransmission, on the assumption that
-// the receiver holds the message.
+// drainAcceptedAcks joins publishers after cancellation and takes their queued
+// feedback after the worker has stopped. Applying it stays outside the lock.
+func (self *SendSequence) drainAcceptedAcks(window *sequenceAckWindow) {
+	self.ackMutex.Lock()
+	defer self.ackMutex.Unlock()
+	for len(self.acks) > 0 {
+		self.coalesceReceivedAck(window, <-self.acks)
+	}
+}
+
+func (self *SendSequence) coalesceReceivedAck(window *sequenceAckWindow, ack *protocol.Ack) {
+	self.sendWindow.observeAdvertisement(ack)
+	if messageId, err := IdFromBytes(ack.MessageId); err == nil {
+		if sequenceNumber, ok := self.resendQueue.ContainsMessageId(messageId); ok {
+			window.Update(&sequenceAck{messageId: messageId, sequenceNumber: sequenceNumber, selective: ack.Selective, tag: ack.Tag})
+		}
+	}
+}
+
 func (self *SendSequence) applyAckWindow(window *sequenceAckWindow) {
 	snapshot := window.Snapshot(true)
 	if snapshot.ackUpdateCount > 0 {
@@ -4533,6 +4539,9 @@ func (self *SendSequence) applyAckWindow(window *sequenceAckWindow) {
 	}
 }
 
+// receiveAck applies an ack for `messageId` to the sequence's resend queue.
+// A selective ack defers the item's retransmission, on the assumption that
+// the receiver holds the message.
 func (self *SendSequence) receiveAck(messageId Id, selective bool, tag *protocol.Tag) {
 	item := self.resendQueue.GetByMessageId(messageId)
 	if item == nil {
