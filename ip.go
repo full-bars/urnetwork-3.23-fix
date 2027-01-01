@@ -4121,13 +4121,19 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 		// }
 		return sent
 	}
+	var sent bool
 	if self.client.log.V(2).Enabled() {
-		TraceWithReturn(
+		sent = TraceWithReturn(
 			fmt.Sprintf("[unps]%s %s->%s s(%s)", ipPath.Protocol, self.client.ClientTag(), source.SourceId, source.StreamId),
 			c,
 		)
 	} else {
-		c()
+		sent = c()
+	}
+	if !sent {
+		// A refused send leaves the frame bytes here, the read-only share on
+		// the raw path and the marshaled copy otherwise.
+		MessagePoolReturn(frame.MessageBytes)
 	}
 
 }

@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+### Provider traffic
+
+- **A refused return packet gives its buffer back.** When the send queue of a client refuses a return packet, for example because the client left or the queue stayed full, the provider now releases the pooled buffers of that packet.
+
 ### API requests
 
 - **A retried request sends its whole body.** When the provider tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
