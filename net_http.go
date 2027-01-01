@@ -1235,8 +1235,9 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 		// Separate last-resort dialers so healthy networks do not launch them
 		// until AltWhodisLateStart passes or all non-last-resort dialers fail.
 		lastResortDialers := []*clientDialer{}
+		holdBackAlt := apiRequest && hasNonAltDialer(dialerWeights)
 		for dialer := range dialerWeights {
-			if dialer.lastResort {
+			if dialer.lastResort || holdBackAlt && dialer.unprovenAlt() {
 				lastResortDialers = append(lastResortDialers, dialer)
 				delete(dialerWeights, dialer)
 			}
@@ -1557,13 +1558,19 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 
 		serialDialers := []*clientDialer{}
 
+		hello, _ := ctx.Value(apiHelloKey{}).(bool)
+		holdBackAlt := hello && hasNonAltDialer(dialerWeights)
+		proven := func(dialer *clientDialer) bool {
+			return dialer.IsLastSuccess() && !(holdBackAlt && dialer.unprovenAlt())
+		}
+
 		// in the weighted order a race draws, so among the dialers of one
 		// health rank the delivery and path weights choose here too
 		// (EXTENDER.md E8); before, the map's random order chose
 		weightedDialers := maps.Keys(dialerWeights)
 		self.shuffleDialers(weightedDialers, dialerWeights)
 		for _, dialer := range weightedDialers {
-			if dialer.IsLastSuccess() {
+			if proven(dialer) {
 				serialDialers = append(serialDialers, dialer)
 			}
 		}
@@ -1624,7 +1631,7 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 			// check if any dialer succeeded
 			successCount := 0
 			for dialer, _ := range self.dialerWeights() {
-				if dialer.IsLastSuccess() {
+				if proven(dialer) {
 					successCount += 1
 				}
 			}
@@ -1743,6 +1750,28 @@ func (self *ClientStrategy) dialerWeightsFor(ctx context.Context) map[*clientDia
 	}
 	return weights
 }
+
+// An alt route that has never worked counts as healthy, and over dropped udp
+// it says nothing until the request's time is gone. While another kind of route
+// is there to try, such a dialer is not one of the proven routes: a race holds
+// it back as it does a last resort, and a serial request leaves it to the
+// hello race. It is then tried after AltWhodisLateStart, or at once when the
+// others have failed.
+func hasNonAltDialer(weights map[*clientDialer]float32) bool {
+	for dialer := range weights {
+		if !dialer.altRoute {
+			return true
+		}
+	}
+	return false
+}
+
+func (self *clientDialer) unprovenAlt() bool {
+	return self.altRoute && !self.hasSucceeded()
+}
+
+// Set for a serial request that has a hello to race with.
+type apiHelloKey struct{}
 
 // A refusal of an alt route says this client does not use it, not that the
 // route failed.
@@ -1963,7 +1992,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		return result
 	}
 
-	result := self.serialEvalWithTimeout(withApiHost(request), eval, helloEval, requestTimeout)
+	result := self.serialEvalWithTimeout(context.WithValue(withApiHost(request), apiHelloKey{}, helloRequest != nil), eval, helloEval, requestTimeout)
 	logical.finish(result)
 	if result == nil {
 		lastErrMutex.Lock()
