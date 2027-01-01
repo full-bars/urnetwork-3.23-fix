@@ -368,3 +368,34 @@ func (self *PlatformTransport) runConnectionWatch(
 		}
 	}
 }
+
+// Closes a session that refusing, turned on after refusalChanged was taken,
+// no longer allows: one to a checked host that never passed the check
+// (platform_auth.go). conn is the session's tls or QUIC connection. Returns
+// with handleCtx.
+func (self *PlatformTransport) runPlatformAuthWatch(
+	handleCtx context.Context,
+	refusalChanged <-chan struct{},
+	conn any,
+	closeConnection func(),
+) {
+	policy := self.clientStrategy.PlatformAuthPolicy()
+	serverName, err := connectHost(self.platformUrl)
+	if policy == nil || err != nil {
+		return
+	}
+	for {
+		select {
+		case <-handleCtx.Done():
+			return
+		case <-refusalChanged:
+		}
+		// taken before the test, so a later switch is not missed
+		refusalChanged = policy.refusalChanged()
+		if policy.mustRedial(serverName, conn) {
+			self.log.Infof("[t]platform auth: closing an unchecked connection for re-dial\n")
+			closeConnection()
+			return
+		}
+	}
+}

@@ -2139,9 +2139,11 @@ type clientDialer struct {
 	connectSamples      int   // genuine connection establishments the EMA is built from
 	connectObservedAt   time.Time
 
-	httpClient         *http.Client
-	plainHTTPTransport *http.Transport
-	websocketDialer    *websocket.Dialer
+	httpClient *http.Client
+	// the policy's refusalCount when httpClient was made
+	platformAuthRefusalCount uint64
+	plainHTTPTransport       *http.Transport
+	websocketDialer          *websocket.Dialer
 
 	// fromDirectory is set on a dialer drawn from the extender directory
 	// (net_http_directory_extenders.go), with createTime for its expiry
@@ -2229,7 +2231,21 @@ func (self *clientDialer) HttpClient() *http.Client {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
+	// a client made before refusing turned on may pool a connection that was
+	// never checked (platform_auth.go). Dropped, a busy one closes when it
+	// returns to the pool.
+	var refusalCount uint64
+	if self.settings != nil {
+		refusalCount = self.settings.PlatformAuthPolicy.refusalCount()
+	}
+	if self.httpClient != nil && self.platformAuthRefusalCount != refusalCount {
+		self.closeIdleConnectionsLocked()
+		self.httpClient = nil
+		self.plainHTTPTransport = nil
+	}
+
 	if self.httpClient == nil {
+		self.platformAuthRefusalCount = refusalCount
 		httpDialTlsContext := self.httpDialTlsContext
 		if httpDialTlsContext == nil {
 			httpDialTlsContext = self.dialTlsContext
@@ -3067,6 +3083,8 @@ func HttpPostStreamWithStrategyRaw(
 		// the transport lives for this one request, so keep no idle connection
 		DisableKeepAlives: true,
 	}
+	// a refusing PQ-on client checks the connection before the token
+	settings.PlatformAuthPolicy.GuardHttpTransport(requestUrl, transport)
 	client := &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: apiCheckRedirect}
 	res, err := client.Do(req)
 	if err != nil {

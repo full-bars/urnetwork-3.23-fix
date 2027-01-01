@@ -206,6 +206,14 @@ type PlatformAuthPolicy struct {
 	postQuantum atomic.Bool
 	// a PlatformAuthMode
 	mode atomic.Int32
+	// how often refusing has turned on, and the channel closed the next time it
+	// does (updateRefusal)
+	refusalGeneration atomic.Uint64
+	refusalNotify     chan struct{}
+	// the tls and QUIC connections that passed the check, by weak key, and the
+	// count at which the gone ones are next dropped
+	verifiedConnections           map[any]struct{}
+	verifiedConnectionsSweepCount int
 	// see SetOutcomeObserver
 	outcomeObserver atomic.Pointer[func(serverName string, outcome string)]
 
@@ -260,6 +268,9 @@ func NewPlatformAuthPolicy(
 		unreported:      map[string]uint32{},
 		httpConnections: map[any]*platformAuthHttpConnection{},
 		httpJudged:      map[weak.Pointer[byte]]struct{}{},
+
+		refusalNotify:       make(chan struct{}),
+		verifiedConnections: map[any]struct{}{},
 	}
 }
 
@@ -268,7 +279,7 @@ func (self *PlatformAuthPolicy) SetPostQuantum(postQuantum bool) {
 	if self == nil {
 		return
 	}
-	self.postQuantum.Store(postQuantum)
+	self.updateRefusal(func() { self.postQuantum.Store(postQuantum) })
 }
 
 func (self *PlatformAuthPolicy) PostQuantum() bool {
@@ -296,12 +307,80 @@ func (self *PlatformAuthPolicy) Applies(host string) bool {
 }
 
 // SetMode sets what a failed check does. It applies to connections dialed
-// after the call.
+// after the call. When it turns refusing on, the strategies also replace their
+// pooled api clients, and the platform transports reconnect each session that
+// did not pass the check.
 func (self *PlatformAuthPolicy) SetMode(mode PlatformAuthMode) {
 	if self == nil {
 		return
 	}
-	self.mode.Store(int32(mode))
+	self.updateRefusal(func() { self.mode.Store(int32(mode)) })
+}
+
+// Applies a change of setting, and announces it when it turns refusing on.
+func (self *PlatformAuthPolicy) updateRefusal(update func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	before := self.refuses()
+	update()
+	if !before && self.refuses() {
+		self.refusalGeneration.Add(1)
+		close(self.refusalNotify)
+		self.refusalNotify = make(chan struct{})
+	}
+}
+
+// How often refusing has turned on. A connection pool made at an earlier count
+// may hold a connection that was never checked.
+func (self *PlatformAuthPolicy) refusalCount() uint64 {
+	if self == nil {
+		return 0
+	}
+	return self.refusalGeneration.Load()
+}
+
+// A channel closed the next time refusing turns on; nil, which never closes,
+// without a policy. Take it before a dial, so a switch during it is seen.
+func (self *PlatformAuthPolicy) refusalChanged() <-chan struct{} {
+	if self == nil {
+		return nil
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.refusalNotify
+}
+
+// Records that a tls or QUIC connection passed the check.
+func (self *PlatformAuthPolicy) markVerified(key any) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.verifiedConnections[key] = struct{}{}
+	// swept each time the count doubles, as httpJudged is
+	if self.verifiedConnectionsSweepCount <= len(self.verifiedConnections) {
+		for verifiedKey := range self.verifiedConnections {
+			if weakKey, ok := verifiedKey.(weak.Pointer[byte]); ok && weakKey.Value() == nil {
+				delete(self.verifiedConnections, verifiedKey)
+			}
+		}
+		self.verifiedConnectionsSweepCount = max(2*len(self.verifiedConnections), self.settings.HttpConnectionCapacity)
+	}
+}
+
+// Whether the session on conn, a *quic.Conn or a net.Conn over tls, to
+// serverName must be dialed again: the policy refuses the host now, and the
+// connection never passed the check.
+func (self *PlatformAuthPolicy) mustRedial(serverName string, conn any) bool {
+	if !self.Refuses(serverName) {
+		return false
+	}
+	if netConn, ok := conn.(net.Conn); ok {
+		conn = platformAuthTlsConn(netConn)
+	}
+	key := platformAuthWeakKey(conn)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	_, verified := self.verifiedConnections[key]
+	return !verified
 }
 
 // Whether a failed check refuses its connection: a PQ-on client in enforce
@@ -615,13 +694,20 @@ func (self *PlatformAuthPolicy) checkProofHeader(serverName string, service stri
 	if err != nil {
 		return self.note(serverName, PlatformAuthOutcomeExporterUnavailable)
 	}
-	return self.checkEncodedProof(serverName, service, exporter, encodedProof)
+	proof, err := protocol.ParsePlatformAuthProof(encodedProof)
+	if err != nil {
+		return self.note(serverName, protocol.PlatformAuthErrorReason(err))
+	}
+	outcome := self.verify(service, exporter, proof)
+	if outcome == PlatformAuthOutcomeVerified {
+		self.markVerified(platformAuthWeakKey(platformAuthTlsConn(conn)))
+	}
+	return self.note(serverName, outcome)
 }
 
-// The platform-auth exporter of a connection a platform dial returned,
-// through the platform dialer's wrappers above its tls (the same ones
+// The tls connection under the platform dialer's wrappers (the same ones
 // verifiedH1PlatformTls follows).
-func platformAuthConnExporter(conn net.Conn) ([]byte, error) {
+func platformAuthTlsConn(conn net.Conn) net.Conn {
 	for {
 		switch wrapped := conn.(type) {
 		case *WebSocketWriteBatchConn:
@@ -630,16 +716,24 @@ func platformAuthConnExporter(conn net.Conn) ([]byte, error) {
 			conn = wrapped.Conn
 		case *httpUpgradeConn:
 			conn = wrapped.Conn
-		case *tls.Conn:
-			state := wrapped.ConnectionState()
-			return platformAuthExport(state.HandshakeComplete, state.ExportKeyingMaterial)
-		case *chromeTlsConn:
-			// its crypto/tls form has no exporter (tlsConnectionState); uTLS's
-			// own state has one
-			return wrapped.ExportKeyingMaterial(protocol.PlatformAuthExporterLabel, nil, protocol.PlatformAuthExporterSize)
 		default:
-			return nil, fmt.Errorf("no tls state in %T", conn)
+			return conn
 		}
+	}
+}
+
+// The platform-auth exporter of a connection a platform dial returned.
+func platformAuthConnExporter(conn net.Conn) ([]byte, error) {
+	switch tlsConn := platformAuthTlsConn(conn).(type) {
+	case *tls.Conn:
+		state := tlsConn.ConnectionState()
+		return platformAuthExport(state.HandshakeComplete, state.ExportKeyingMaterial)
+	case *chromeTlsConn:
+		// its crypto/tls form has no exporter (tlsConnectionState); uTLS's
+		// own state has one
+		return tlsConn.ExportKeyingMaterial(protocol.PlatformAuthExporterLabel, nil, protocol.PlatformAuthExporterSize)
+	default:
+		return nil, fmt.Errorf("no tls state in %T", tlsConn)
 	}
 }
 
@@ -684,6 +778,9 @@ func platformAuthExportWith(
 // The strategy's platform-auth policy (ConnectSettings.PlatformAuthPolicy), nil
 // without one.
 func (self *ClientStrategy) PlatformAuthPolicy() *PlatformAuthPolicy {
+	if self == nil || self.settings == nil {
+		return nil
+	}
 	return self.settings.PlatformAuthPolicy
 }
 

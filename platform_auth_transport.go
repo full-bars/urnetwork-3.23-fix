@@ -31,6 +31,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -61,6 +62,11 @@ const platformAuthQuicAbandonedStreamCode quic.StreamErrorCode = 0
 // connection that is gone matches no later connection. A connection whose type
 // is not a pointer cannot be weakly referenced, and is its own key.
 func platformAuthHttpConnectionKey(conn net.Conn) any {
+	return platformAuthWeakKey(conn)
+}
+
+// As platformAuthHttpConnectionKey, for any connection.
+func platformAuthWeakKey(conn any) any {
 	value := reflect.ValueOf(conn)
 	if value.Kind() == reflect.Pointer && !value.IsNil() {
 		return weak.Make((*byte)(value.UnsafePointer()))
@@ -169,12 +175,23 @@ func (self *platformAuthHttpAttempt) observeRedirects(client *http.Client) *http
 			return err
 		}
 		self.observe(next.Response, nil)
+		// a refusing client sends nothing from a checked host on to one that
+		// is not checked
+		if err == nil && self.policy.Refuses(via[len(via)-1].URL.Hostname()) &&
+			(next.URL.Scheme != "https" || !self.policy.Refuses(next.URL.Hostname())) {
+			return platformAuthUncheckedHost(next.URL.Hostname())
+		}
 		if err == nil {
 			self.redirect(next)
 		}
 		return err
 	}
 	return &owned
+}
+
+// The refusal of a redirect to a host the policy does not check.
+func platformAuthUncheckedHost(serverName string) error {
+	return fmt.Errorf("%w: redirect to unchecked host %s", ErrPlatformAuthRefused, serverName)
 }
 
 // Moves the attempt to the destination of the next hop.
@@ -383,7 +400,9 @@ func (self *PlatformAuthPolicy) checkH1Dial(ctx context.Context, address string,
 // connections before it sends a byte, while the policy refuses the host of
 // endpointUrl. Otherwise transport is left as it is. The guarded transport
 // speaks http/1.1 and uses no env proxy, as the strategy dialers do: net/http
-// makes its own tls through a proxy, which nothing here could check.
+// makes its own tls through a proxy, which nothing here could check. The
+// transport is for that one endpoint: while refusing, it dials no host that is
+// not checked, which only a redirect would ask for.
 func (self *PlatformAuthPolicy) GuardHttpTransport(endpointUrl string, transport *http.Transport) {
 	parsedUrl, err := url.Parse(endpointUrl)
 	if err != nil || transport == nil || !self.Refuses(parsedUrl.Hostname()) {
@@ -400,6 +419,9 @@ func (self *PlatformAuthPolicy) GuardHttpTransport(endpointUrl string, transport
 		serverName, _, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
+		}
+		if self.refuses() && !self.Applies(serverName) {
+			return nil, platformAuthUncheckedHost(serverName)
 		}
 		config := &tls.Config{}
 		if tlsConfig != nil {
@@ -660,7 +682,11 @@ func (self *PlatformAuthPolicy) runQuicCheck(ctx context.Context, serverName str
 	if status != protocol.PlatformAuthResponseStatusProof {
 		return self.note(serverName, PlatformAuthOutcomeUnavailable)
 	}
-	return self.note(serverName, self.verify(service, exporter, proof))
+	outcome := self.verify(service, exporter, proof)
+	if outcome == PlatformAuthOutcomeVerified {
+		self.markVerified(platformAuthWeakKey(conn))
+	}
+	return self.note(serverName, outcome)
 }
 
 // Cancels an answer that starts after its check stopped waiting, which would

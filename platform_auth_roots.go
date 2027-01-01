@@ -14,6 +14,8 @@ package connect
 
 import (
 	"encoding/base64"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/urnetwork/connect/protocol"
@@ -55,4 +57,17 @@ func parsePlatformAuthRoots(encodedPublicKeys []string) (*protocol.PlatformRoots
 		})
 	}
 	return protocol.NewPlatformRoots(rootKeys...)
+}
+
+// The domains of the platform whose roots are pinned, as the apps name them
+// (sdk keyExchangeSpaceHosts).
+var platformAuthDomains = []string{"bringyour.com", "ur.network"}
+
+// PlatformAuthPinnedHost reports whether host is a name under a domain of the
+// platform whose roots are pinned, the only kind of host a check applies to.
+func PlatformAuthPinnedHost(host string) bool {
+	host = NormalizeExtenderNetworkHost(host)
+	return slices.ContainsFunc(platformAuthDomains, func(domain string) bool {
+		return strings.HasSuffix(host, "."+domain)
+	})
 }
