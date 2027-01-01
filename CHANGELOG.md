@@ -9,6 +9,15 @@
 - **A refused return packet gives its buffer back.** When the send queue of a client refuses a return packet, for example because the client left or the queue stayed full, the provider now releases the pooled buffers of that packet.
 
 
+### Contract requests
+
+- **Retries are spread out.** A connection that waits for a contract asks again after about 1 second, and then waits longer each time, up to about 5 seconds. Each wait varies, so connections that were refused together do not ask again together. Before, each one asked every 5 seconds.
+- **A rate limit holds only the refused client.** After a 429, that client sends no contract request for about 5 seconds, and for about 10 seconds if the refusals go on. A 429 no longer counts as a platform failure, so it no longer holds the other clients. A failed control message also backs off, up to 30 seconds, where it was sent again every second.
+
+### Secure DNS handshakes
+
+- **A verified certificate chain is reused.** The DoH clients remember a successful chain verification for at most one hour, inside the validity time of every certificate. The server name and the server's proof of its key are still checked on every full handshake. This saves CPU. Windows, macOS and iOS with the system roots verify as before.
+
 ### API requests
 
 - **A retried request sends its whole body.** When the provider tried an API request again on another route, the second try could carry an empty or cut body. Every try now reads its own copy.
