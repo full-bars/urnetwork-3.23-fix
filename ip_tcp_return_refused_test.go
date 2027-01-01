@@ -82,6 +82,7 @@ type returnRefusedFixture struct {
 	lastReturnTime time.Time
 	// configures the next flow's origin before it runs
 	origin     func(*returnRefusedConn)
+	zeroBuffer bool
 	bufferSize int
 }
 
@@ -128,7 +129,9 @@ func (self *returnRefusedFixture) start(t *testing.T, ctx context.Context, sourc
 		self.origin(conn)
 	}
 	settings := DefaultTcpBufferSettings()
-	if self.bufferSize > 0 {
+	if self.zeroBuffer {
+		settings.SequenceBufferSize = 0
+	} else if self.bufferSize > 0 {
 		settings.SequenceBufferSize = self.bufferSize
 	}
 	settings.Log = NewNoopLogger()

@@ -3136,9 +3136,6 @@ func (self *TcpSequence) Run() {
 	readPackets := newFlowQueue[[]byte](self.tcpBufferSettings.SequenceBufferSize)
 	// the syn+ack goes first through the flow's sender, which retries it
 	self.log.V(2).Infof("[init]receive SYN+ACK\n")
-	if !readPackets.offer(synAckPacket) {
-		receive(synAckPacket)
-	}
 	go HandleError(func() {
 		defer self.cancel()
 		queued := readPackets.head()
@@ -3183,6 +3180,7 @@ func (self *TcpSequence) Run() {
 			}
 		}()
 
+		sendQueued(synAckPacket)
 		for {
 			select {
 			case <-self.ctx.Done():
