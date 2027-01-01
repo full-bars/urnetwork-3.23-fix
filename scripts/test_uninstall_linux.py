@@ -7,9 +7,11 @@ the PATH, and the script's two system paths point into the temp directory.
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from installer_testlib import DASH
 
 UNINSTALLER = Path(__file__).resolve().parent / "Provider_Uninstall_Linux.sh"

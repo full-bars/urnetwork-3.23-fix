@@ -6,10 +6,12 @@ temporary directory.
 """
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from installer_testlib import DASH
 
 INSTALLER = Path(__file__).with_name("Provider_Install_Linux.sh")

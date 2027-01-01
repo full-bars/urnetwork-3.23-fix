@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import subprocess
 import tarfile
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from installer_testlib import DASH
 
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"

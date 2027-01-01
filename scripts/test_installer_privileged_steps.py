@@ -6,10 +6,12 @@ from pathlib import Path
 import pty
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from installer_testlib import DASH, write_command
 
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"

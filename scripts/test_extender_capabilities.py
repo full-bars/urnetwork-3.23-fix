@@ -4,9 +4,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from installer_testlib import DASH
 
 ROOT = Path(__file__).resolve().parents[1]

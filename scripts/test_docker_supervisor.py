@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from installer_testlib import DASH, write_command
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "docker" / "scripts"
