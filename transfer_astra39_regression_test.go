@@ -164,6 +164,9 @@ func TestAstra39RolloverAppliesPendingAckBeforeExit(t *testing.T) {
 		_, seq := newH1TestSequence(t)
 		defer seq.client.Cancel()
 		seq.client.ContractManager().settings.NetworkEventTimeEnableContracts = time.Time{}
+		// a copy: other sequences of the running client read the shared settings
+		settings := *seq.sendBufferSettings
+		seq.sendBufferSettings = &settings
 		seq.sendBufferSettings.CreateContractTimeout = 2 * time.Second
 		seq.sendBufferSettings.CreateContractRetryInterval = time.Second
 		seq.sendBufferSettings.CreateContractRetryJitter = 0
@@ -203,7 +206,9 @@ func TestAstra39RolloverAppliesPendingAckBeforeExit(t *testing.T) {
 			t.Fatalf("ack: %v %v", ok, err)
 		}
 		synctest.Wait()
-		if contract.ackedByteCount != 0 {
+		// the callback channel, not the contract: the sequence writes the contract
+		// later, and nothing would order that write after a read here
+		if len(callbacks) != 0 {
 			t.Fatal("ack was applied before the contract wait ended")
 		}
 		select {
