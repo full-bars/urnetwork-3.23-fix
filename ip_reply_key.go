@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"context"
 	"sync/atomic"
 
 	"github.com/urnetwork/connect/protocol"
@@ -14,7 +15,9 @@ import (
 
 // receiveTransferPacketFunction is ReceivePacketFunction plus the reply key of
 // the flow that the packet belongs to.
-type receiveTransferPacketFunction func(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode, ipPath *IpPath, packet []byte)
+// A non-nil retryCtx marks a packet that a goroutine of its own flow may offer
+// again until it is accepted or retryCtx ends.
+type receiveTransferPacketFunction func(retryCtx context.Context, source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode, ipPath *IpPath, packet []byte)
 
 // flowReplyKey is the key of the latest packet that a flow's client sent. The
 // client can open a new session while a flow is alive, and later replies then
@@ -46,6 +49,7 @@ func (self *flowReplyKey) load() TransferKey {
 // deliver hands one return packet to receiveTransferCallback with the flow's
 // key, or to receiveCallback when the flow has no transfer callback.
 func (self *flowReplyKey) deliver(
+	retryCtx context.Context,
 	receiveTransferCallback receiveTransferPacketFunction,
 	receiveCallback ReceivePacketFunction,
 	source TransferPath,
@@ -54,7 +58,7 @@ func (self *flowReplyKey) deliver(
 	packet []byte,
 ) {
 	if receiveTransferCallback != nil {
-		receiveTransferCallback(source, self.load(), provideMode, ipPath, packet)
+		receiveTransferCallback(retryCtx, source, self.load(), provideMode, ipPath, packet)
 		return
 	}
 	receiveCallback(source, provideMode, ipPath, packet)

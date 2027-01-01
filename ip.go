@@ -774,11 +774,11 @@ func (self *LocalUserNat) receive(source TransferPath, provideMode protocol.Prov
 
 // receiveTransfer delivers one return packet to the packet callbacks and, with
 // the reply key of its flow, to the provider.
-func (self *LocalUserNat) receiveTransfer(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode, ipPath *IpPath, packet []byte) {
+func (self *LocalUserNat) receiveTransfer(retryCtx context.Context, source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode, ipPath *IpPath, packet []byte) {
 	self.receive(source, provideMode, ipPath, packet)
 	for _, receiveCallback := range self.receiveTransferCallbacks.Get() {
 		HandleError(func() {
-			receiveCallback(source, transferKey, provideMode, ipPath, packet)
+			receiveCallback(retryCtx, source, transferKey, provideMode, ipPath, packet)
 		})
 	}
 }
@@ -1723,7 +1723,7 @@ func (self *UdpSequence) sendSharedSocket(sendItem *UdpSendItem) (bool, error) {
 // and returns its pooled owner. It is called by the flow's reader goroutine and
 // by a readiness shard's delivery worker, and is the same delivery either way.
 func (self *UdpSequence) receivePacket(packet []byte) {
-	self.replyKey.deliver(self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
+	self.replyKey.deliver(nil, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 	MessagePoolReturn(packet)
 }
 
@@ -2827,7 +2827,14 @@ func (self *TcpSequence) Run() {
 	// note receive is called from multiple goroutines
 	// tcp packets with ack may be reordered due to being written in parallel
 	receive := func(packet []byte) {
-		self.replyKey.deliver(self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
+		self.replyKey.deliver(nil, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
+		MessagePoolReturn(packet)
+	}
+	// This TCP never resends, so a refused packet is offered again until the
+	// flow ends. That blocks, so only the flow's own senders use it, never this
+	// loop, which must keep reading the source to end an idle flow.
+	receiveRetained := func(packet []byte) {
+		self.replyKey.deliver(self.ctx, self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 		MessagePoolReturn(packet)
 	}
 
@@ -2985,8 +2992,7 @@ func (self *TcpSequence) Run() {
 	// socket is already counted by its dialer.
 	socket = trackDirect(socket, self.bw)
 
-	self.log.V(2).Infof("[init]receive SYN+ACK\n")
-	receive(packet)
+	synAckPacket := packet
 
 	/*
 		if v, ok := socket.(*net.TCPConn); ok {
@@ -3117,6 +3123,11 @@ func (self *TcpSequence) Run() {
 	}, self.cancel)
 
 	readPackets := newFlowQueue[[]byte](self.tcpBufferSettings.SequenceBufferSize)
+	// the syn+ack goes first through the flow's sender, which retries it
+	self.log.V(2).Infof("[init]receive SYN+ACK\n")
+	if !readPackets.offer(synAckPacket) {
+		receive(synAckPacket)
+	}
 	go HandleError(func() {
 		defer self.cancel()
 		queued := readPackets.head()
@@ -3131,7 +3142,7 @@ func (self *TcpSequence) Run() {
 						}
 						return
 					}
-					receive(packet)
+					receiveRetained(packet)
 				}
 			}
 		}()
@@ -3147,7 +3158,7 @@ func (self *TcpSequence) Run() {
 					}
 					return
 				}
-				receive(packet)
+				receiveRetained(packet)
 			}
 		}
 	}, self.cancel)
@@ -3155,9 +3166,11 @@ func (self *TcpSequence) Run() {
 	go HandleError(func() {
 		fin := false
 		defer func() {
-			self.cancel()
-
+			// After a fin the sender cancels, once it has delivered what is
+			// queued. Canceling here would give a refused packet no retry.
 			if !fin {
+				self.cancel()
+
 				var packet []byte
 				var err error
 				func() {
@@ -3353,7 +3366,7 @@ func (self *TcpSequence) Run() {
 			default:
 			}
 
-			receive(packet)
+			receiveRetained(packet)
 
 			if 0 < self.tcpBufferSettings.AckCompressTimeout {
 				select {
@@ -3891,6 +3904,7 @@ func tcpFlagsString(tcp *parsedTcp) string {
 func DefaultRemoteUserNatProviderSettings() *RemoteUserNatProviderSettings {
 	return &RemoteUserNatProviderSettings{
 		WriteTimeout:                  30 * time.Second,
+		ReturnSendRetryTimeout:        10 * time.Millisecond,
 		ProtocolVersion:               DefaultProtocolVersion,
 		EgressSecurityPolicyGenerator: DefaultEgressSecurityPolicyWithStats,
 	}
@@ -3898,6 +3912,10 @@ func DefaultRemoteUserNatProviderSettings() *RemoteUserNatProviderSettings {
 
 type RemoteUserNatProviderSettings struct {
 	WriteTimeout time.Duration
+
+	// ReturnSendRetryTimeout is the pacing floor between attempts to send a
+	// TCP return that the send queue refused. Zero or less uses 10ms.
+	ReturnSendRetryTimeout time.Duration
 
 	ProtocolVersion int
 
@@ -3922,6 +3940,9 @@ const providerIngressFragmentMaxRetainedBytes = 16 * 1024
 const providerIngressFragmentMaxRetainedBytesPerSource = providerIngressFragmentMaxRetainedBytes / 2
 
 type RemoteUserNatProvider struct {
+	returnCtx    context.Context
+	returnCancel context.CancelFunc
+
 	client         *Client
 	localUserNat   *LocalUserNat
 	securityPolicy SecurityPolicy
@@ -3975,6 +3996,9 @@ func NewRemoteUserNatProvider(
 		settings:       settings,
 		bw:             bw,
 	}
+
+	// ends the retries of refused returns on Close; the nat's flows outlive it
+	userNatProvider.returnCtx, userNatProvider.returnCancel = context.WithCancel(client.Ctx())
 
 	// The provider role's provider-local rule, in the packet policy and at the
 	// nat's socket. Installed before any receive callback. The nat's slot
@@ -4052,12 +4076,14 @@ func (self *RemoteUserNatProvider) Receive(
 	ipPath *IpPath,
 	packet []byte,
 ) {
-	self.receiveTransfer(source, TransferKey{}, provideMode, ipPath, packet)
+	self.receiveTransfer(nil, source, TransferKey{}, provideMode, ipPath, packet)
 }
 
 // receiveTransfer returns one packet to the client that owns the flow, on the
-// encryption session named by transferKey.
+// encryption session named by transferKey. With a retryCtx, a refused send is
+// retried (retryReturnSend).
 func (self *RemoteUserNatProvider) receiveTransfer(
+	retryCtx context.Context,
 	source TransferPath,
 	transferKey TransferKey,
 	provideMode protocol.ProvideMode,
@@ -4107,7 +4133,7 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 		opts = append(opts, RetainAfterAckTimeout())
 	}
 	// note udp is sent with ack because because otherwise the delivery reliability will mulitply with the egress
-	c := func() bool {
+	send := func() bool {
 		// ack := make(chan error)
 		sent := self.client.SendWithTimeout(
 			frame,
@@ -4120,6 +4146,9 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 		// 	self.client.log.Infof("[trace]provider return packet sent for %s\n", source.SourceId)
 		// }
 		return sent
+	}
+	c := func() bool {
+		return self.retryReturnSend(retryCtx, send)
 	}
 	var sent bool
 	if self.client.log.V(2).Enabled() {
@@ -4136,6 +4165,40 @@ func (self *RemoteUserNatProvider) receiveTransfer(
 		MessagePoolReturn(frame.MessageBytes)
 	}
 
+}
+
+// retryReturnSend offers a refused return again until the send queue takes it,
+// or retryCtx, the client or the provider ends. A nil retryCtx is one attempt:
+// that caller serves other flows too, or can send the packet again. retryCtx is
+// not given to the send itself, because a send canceled that way takes down the
+// send sequence that every flow of the client shares.
+func (self *RemoteUserNatProvider) retryReturnSend(retryCtx context.Context, send func() bool) bool {
+	retryTimeout := self.settings.ReturnSendRetryTimeout
+	if retryTimeout <= 0 {
+		retryTimeout = 10 * time.Millisecond
+	}
+	var closed <-chan struct{}
+	if self.returnCtx != nil {
+		closed = self.returnCtx.Done()
+	}
+	for {
+		retry := time.After(retryTimeout)
+		if send() {
+			return true
+		}
+		if retryCtx == nil || retryCtx.Err() != nil || self.client.Ctx().Err() != nil {
+			return false
+		}
+		select {
+		case <-retryCtx.Done():
+			return false
+		case <-self.client.Done():
+			return false
+		case <-closed:
+			return false
+		case <-retry:
+		}
+	}
 }
 
 // refreshEgressFlow keeps the egress payload detector's idle clock fresh from the
@@ -4309,6 +4372,9 @@ func (self *RemoteUserNatProvider) receiveFragment(
 }
 
 func (self *RemoteUserNatProvider) Close() {
+	if self.returnCancel != nil {
+		self.returnCancel()
+	}
 	unregisterDeadClientProvider(self)
 	// self.client.RemoveReceiveCallback(self.clientCallbackId)
 	// self.localUserNat.RemoveReceivePacketCallback(self.localUserNatCallbackId)
