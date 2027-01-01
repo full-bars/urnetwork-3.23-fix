@@ -2544,6 +2544,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		healthLine += connect.TransportModeStats().HealthSuffix()
 		healthLine += connect.H3DatagramCounters().HealthSuffix()
 		tlog("%s\n", healthLine)
+		if line := connect.ApiRouteHealthLine(); line != "" {
+			tlog("%s\n", line)
+		}
 		tlog("%s\n", proxiesConnectedNowLine(int(connect.ActiveProxyConnectionsExcludingDirect()), connect.DirectTransportActive()))
 		// The extender's whole standing on one line, so nobody sifts the log to
 		// learn whether it is on, which ports are up, what each address family

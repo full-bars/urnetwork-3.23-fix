@@ -466,6 +466,23 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_transfer_peer_window_unadvertised_total` | counter | | The same samples for peers that never advertised a window |
 | `urnet_transfer_min_rtt_seconds` | histogram | | Minimum round trip of the same samples. A window of W bytes carries at most W divided by this per second |
 
+## Platform API route metrics
+
+A route is the kind of dial that carried a request to the platform API. The label values are fixed: `normal`, `fragment`, `reorder`, `fragment_reorder`, `fragment_segment`, `alt_h3`, `alt_whodis`, `extender`, `vless`, `dns`, `dnspump` and `other`. `egress` is `direct` or `proxy`. A series appears after its route is first tried.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `urnet_api_route_requests_total` | counter | `route`, `egress`, `outcome` | Attempts. `ok` means an answer of any HTTP status came back. `error` means it did not. `canceled` means the provider stopped the attempt, for example because another route answered first |
+| `urnet_api_route_payload_bytes_total` | counter | `route`, `egress`, `dir` | Bytes of answered requests. `tx` is the declared length of the request body: it is 0 when the length is unknown, and the full length when the server stopped the upload early. `rx` is the response body read. Headers, handshakes and failed attempts are not counted |
+| `urnet_api_route_latency_seconds` | histogram | `route`, `egress` | Time from the start of an attempt to the end of its answer. Only answered attempts count |
+
+With `platform_auth on`, a checked host is never tried on `alt_h3` or `alt_whodis`. One request can be tried on more than one route, so the attempts are more than the requests. A route that loses most races shows a latency of only the races it won. The platform carriers (H1, H3 and the DNS carriers) are counted by `urnet_transport_*`, not here.
+
+```
+sum by (route) (rate(urnet_api_route_requests_total{outcome="ok"}[15m]))
+sum by (route) (rate(urnet_api_route_latency_seconds_sum[1h])) / sum by (route) (rate(urnet_api_route_latency_seconds_count[1h]))
+```
+
 ## Extender carrier metrics
 
 An extender host exports one series per carrier (`tcp-443`, `udp-443`, `udp-4053`, `udp-53`).

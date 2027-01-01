@@ -24,6 +24,7 @@ func providerClientStrategySettings(apiUrl string) *connect.ClientStrategySettin
 	settings := connect.DefaultClientStrategySettings()
 	setPlatformApiHosts(settings, apiUrl)
 	settings.SetPlatformNames(apiUrl)
+	applyProviderApiAltUrl(settings, apiUrl)
 	return settings
 }
 

@@ -21,6 +21,7 @@ func defaultClaimReadStrategySettings() *connect.ClientStrategySettings {
 func claimReadStrategySettings(apiUrl string) *connect.ClientStrategySettings {
 	settings := defaultClaimReadStrategySettings()
 	settings.SetPlatformNames(apiUrl)
+	applyProviderApiAltUrl(settings, apiUrl)
 	settings.SetExtenderFallback(globalConnectionRecovery)
 	return settings
 }

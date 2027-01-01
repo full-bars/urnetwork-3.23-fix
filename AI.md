@@ -160,6 +160,7 @@ Key variables:
 | `URNETWORK_HOT_RESTART` | Client login reuse across restarts. On by default, `0` turns it off |
 | `URNETWORK_PLATFORM_AUTH` | Startup default for `platform-auth`: `default`, `on` or `off` |
 | `URNETWORK_FLEET_AUTO_SIGN` | `0` = never sign a Top 200 fleet binding (same as `--no-fleet-auto-sign`). See [Head Tier](docs/Bittensor-Head-Tier.md#top-200-from-the-app). Commands: `provider fleet leave`, `provider fleet reset` |
+| `URNETWORK_ALT` | `off` = do not use the platform's `alt.` host: the H3 and DNS carriers stay on `connect.`, and api requests lose their two routes through `alt.` (on by default) |
 | `URNETWORK_H3` | `on` (or `1`, `true`, `yes`) = run H3 (QUIC) beside H1 for the direct identity; unset leaves the `direct` default (`on` for a direct-only node); the `h3` control key overrides it live |
 
 ## Release & Versioning

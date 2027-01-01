@@ -51,7 +51,52 @@ type NodeSnapshot struct {
 	// Actions are the provider's newest operator and capacity actions, oldest
 	// first. Nil from a provider that predates them.
 	Actions []SnapshotAction `json:"actions,omitempty"`
+	// ApiRoutes is what each route to the platform API carried since start.
+	ApiRoutes []SnapshotApiRoute `json:"api_routes,omitempty"`
 }
+
+// SnapshotApiRoute mirrors connect.ApiRouteSnapshot.
+type SnapshotApiRoute struct {
+	Route      string        `json:"route"`
+	Egress     string        `json:"egress"`
+	Ok         uint64        `json:"ok"`
+	Errors     uint64        `json:"errors"`
+	Canceled   uint64        `json:"canceled"`
+	TxBytes    uint64        `json:"tx_bytes"`
+	RxBytes    uint64        `json:"rx_bytes"`
+	LatencySum time.Duration `json:"latency_sum_nanos"`
+}
+
+// apiRouteLines is the status block of the platform API routes, direct and
+// proxy rows apart, with the route that answers fastest named.
+func apiRouteLines(rows []SnapshotApiRoute) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	lines := []string{"Platform API routes since start:"}
+	fastest := ""
+	var best time.Duration
+	for _, row := range rows {
+		name := sanitizeTerminalText(row.Route, 0) + " " + sanitizeTerminalText(row.Egress, 0)
+		latency := "no answer yet"
+		if 0 < row.Ok {
+			average := row.LatencySum / time.Duration(row.Ok)
+			latency = fmt.Sprintf("avg %dms", average.Milliseconds())
+			// a handful of answers is not a measurement
+			if apiRouteRankMinimum <= row.Ok && (fastest == "" || average < best) {
+				fastest, best = name, average
+			}
+		}
+		lines = append(lines, fmt.Sprintf("  %-24s %d ok, %d failed, %s, %d B received, %d B sent",
+			name, row.Ok, row.Errors, latency, row.RxBytes, row.TxBytes))
+	}
+	if fastest != "" {
+		lines = append(lines, fmt.Sprintf("  fastest: %s (average %dms)", fastest, best.Milliseconds()))
+	}
+	return lines
+}
+
+const apiRouteRankMinimum = 5
 
 // SnapshotOffline mirrors the provider's offline notice.
 type SnapshotOffline struct {
@@ -546,6 +591,12 @@ func printLiveBlock(p Provider, plain bool) {
 	}
 	fmt.Println()
 	fmt.Print(renderLiveBlock(snap, opts, pressureSummaryLine(p.StateDir)))
+	if lines := apiRouteLines(snap.ApiRoutes); lines != nil {
+		fmt.Println()
+		for _, line := range lines {
+			fmt.Println(line)
+		}
+	}
 	if d := snap.ProxyListDamaged; d != nil {
 		fmt.Println()
 		for _, line := range proxyListDamageLines(d) {

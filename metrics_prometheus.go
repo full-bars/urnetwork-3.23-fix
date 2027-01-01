@@ -217,6 +217,7 @@ func renderPrometheusMetrics() string {
 	fmt.Fprintf(&b, "# TYPE urnet_connections_active gauge\n")
 	fmt.Fprintf(&b, "urnet_connections_active %d\n", ActiveConnectionCount())
 
+	writeApiRouteMetrics(&b, ApiRouteStats())
 	writeProxyH3Metrics(&b)
 	writeH3FailureMetrics(&b)
 

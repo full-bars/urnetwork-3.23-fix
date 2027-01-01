@@ -135,3 +135,111 @@ func TestHttpStrategyRefusesABodyItCannotReplay(t *testing.T) {
 		t.Fatalf("%d attempts were made", sent)
 	}
 }
+
+// A dialer whose api requests go to the round tripper, tried in the order of
+// the priorities.
+func testRoundTripDialer(description string, priority int, roundTripper http.RoundTripper) *clientDialer {
+	return &clientDialer{
+		log:               NewNoopLogger(),
+		description:       description,
+		minimumWeight:     1.0,
+		priority:          priority,
+		httpClientFactory: func() *http.Client { return &http.Client{Transport: roundTripper} },
+	}
+}
+
+func testStrategyWithDialers(t *testing.T, settings *ClientStrategySettings, dialers ...*clientDialer) *ClientStrategy {
+	t.Helper()
+	settings.Log = NewNoopLogger()
+	settings.EnableNormal = false
+	settings.EnableResilient = false
+	settings.AltUrl = ""
+	clientStrategy := NewClientStrategy(t.Context(), settings)
+	t.Cleanup(clientStrategy.Close)
+	clientStrategy.mutex.Lock()
+	defer clientStrategy.mutex.Unlock()
+	clientStrategy.dialers = map[*clientDialer]bool{}
+	for _, dialer := range dialers {
+		clientStrategy.dialers[dialer] = true
+	}
+	return clientStrategy
+}
+
+// Each attempt reads its own copy of the body.
+func TestHttpSerialGivesEveryAttemptTheWholeBody(t *testing.T) {
+	clientStrategy := testStrategyWithDialers(t, DefaultClientStrategySettings(),
+		testRoundTripDialer("normal", 25, testRoundTripper(testConsumeAndFail)),
+		testRoundTripDialer("fragment", 50, testRoundTripper(testEcho)),
+	)
+	result, err := clientStrategy.HttpSerial(testPostTo(t, t.Context(), "https://api.space.example/x", "whole body"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.bodyBytes) != "whole body" {
+		t.Fatalf("the second attempt sent %q", result.bodyBytes)
+	}
+}
+
+func TestHttpParallelGivesEveryAttemptTheWholeBody(t *testing.T) {
+	consumed := make(chan struct{})
+	clientStrategy := testStrategyWithDialers(t, DefaultClientStrategySettings(),
+		testRoundTripDialer("normal", 25, testRoundTripper(func(request *http.Request) (*http.Response, error) {
+			defer close(consumed)
+			return testConsumeAndFail(request)
+		})),
+		testRoundTripDialer("fragment", 50, testRoundTripper(func(request *http.Request) (*http.Response, error) {
+			select {
+			case <-consumed:
+			case <-request.Context().Done():
+				return nil, request.Context().Err()
+			}
+			return testEcho(request)
+		})),
+	)
+	result, err := clientStrategy.HttpParallel(testPostTo(t, t.Context(), "https://api.space.example/x", "whole body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.bodyBytes) != "whole body" {
+		t.Fatalf("the second attempt sent %q", result.bodyBytes)
+	}
+}
+
+// The body arrives complete at an http3 server after another route consumed it
+// and failed.
+func TestAltPostArrivesCompleteAfterAFailedFirstAttempt(t *testing.T) {
+	payload := strings.Repeat("p", altMaxUploadBytes/2)
+	client, _ := newAltMemoryFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Write(received)
+	}))
+	for name, dialers := range map[string][]*clientDialer{
+		"first attempt": {testRoundTripDialer("alt h3", 60, client.Transport)},
+		"after a failed attempt": {
+			testRoundTripDialer("normal", 25, testRoundTripper(testConsumeAndFail)),
+			testRoundTripDialer("alt h3", 60, client.Transport),
+		},
+	} {
+		clientStrategy := testStrategyWithDialers(t, DefaultClientStrategySettings(), dialers...)
+		result, err := clientStrategy.HttpSerial(testPostTo(t, t.Context(), "https://"+testAltApiHost+"/x", payload), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if result.response.StatusCode != http.StatusOK || string(result.bodyBytes) != payload {
+			t.Fatalf("%s: %d, %d of %d bytes", name, result.response.StatusCode, len(result.bodyBytes), len(payload))
+		}
+	}
+}
+
+func testPostTo(t *testing.T, ctx context.Context, url string, payload string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
+}

@@ -613,12 +613,20 @@ func (r *extenderRole) currentActivator() *connect.ExtenderActivator {
 // platform publishes the address it sees, so a post that crossed an extender
 // would list the wrong host.
 func newExtenderActivationStrategy(ctx context.Context, apiUrls ...string) *connect.ClientStrategy {
+	return connect.NewClientStrategy(ctx, extenderActivationSettingsFor(apiUrls...))
+}
+
+// extenderActivationSettingsFor is extenderActivationStrategySettings with the
+// names and the alt service of the api urls. A post to a family api name goes
+// to that family's alt name.
+func extenderActivationSettingsFor(apiUrls ...string) *connect.ClientStrategySettings {
 	settings := extenderActivationStrategySettings()
 	for _, apiUrl := range apiUrls {
 		setPlatformApiHosts(settings, apiUrl)
 		settings.SetPlatformNames(apiUrl)
+		applyProviderApiAltUrl(settings, apiUrl)
 	}
-	return connect.NewClientStrategy(ctx, settings)
+	return settings
 }
 
 // extenderActivationStrategySettings is the direct-only settings, apart from
