@@ -426,3 +426,26 @@ func TestSinglePostAttemptsConcurrentAltOnlyRoute(t *testing.T) {
 		}
 	})
 }
+
+// altLateContext is past its deadline while its Err is still nil.
+type altLateContext struct{ context.Context }
+
+func (self altLateContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
+
+func TestAltPassedDeadlineReturnsAnError(t *testing.T) {
+	transport := &altQuicBoundedTransport{slot: make(chan struct{}, 1)}
+	body := &altSlotTestBody{}
+	ctx := altLateContext{context.Background()}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.example/upload", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = 4
+	response, err := transport.RoundTrip(request)
+	if response != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("response %v, error %v, want a deadline error", response, err)
+	}
+	if !body.closed.Load() {
+		t.Fatal("RoundTrip did not close the request body")
+	}
+}

@@ -278,7 +278,7 @@ func (self *altQuicBoundedTransport) RoundTrip(request *http.Request) (*http.Res
 			if request.Body != nil {
 				request.Body.Close()
 			}
-			return nil, request.Context().Err()
+			return nil, altDeadlinePassedError(request.Context())
 		}
 		// Move on with time left for another route, not at the deadline.
 		slotWait = min(slotWait, remaining/2)
@@ -761,4 +761,14 @@ func (self *altQuicResponseBody) Close() error {
 		finish()
 	})
 	return self.err
+}
+
+// altDeadlinePassedError names why a request past its deadline is refused. Err
+// stays nil until Done closes, and a round trip must not return a nil error
+// without a response.
+func altDeadlinePassedError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return context.DeadlineExceeded
 }

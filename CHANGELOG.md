@@ -4,9 +4,6 @@
 
 ## [v3.23.0-fix.39.0] - 2027-01-01
 
-- Settle accepted acknowledgements before closing a send sequence.
-- Keep a usable UDP socket open when a retried packet fails.
-
 
 ### Provider traffic
 
@@ -392,6 +389,12 @@
 - Seed mirror requests use the browser TLS hello and User-Agent, retries are spread, one mirror cannot use up the download budget, and every mirror is tried before any retry.
 - Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.
 - The extender's saved pacing record keeps what the platform accepted and refused, so after a restart the port status reports the platform's answer. A record saved by an older version shows its bound ports as not checked since restart.
+
+### Late fixes
+
+- Settle accepted acknowledgements before closing a send sequence.
+- Keep a usable UDP socket open when a retried packet fails.
+- Return an error, not nothing, for a request whose deadline has just passed.
 
 ## [v3.23.0-fix.38.0] - 2026-12-23
 
