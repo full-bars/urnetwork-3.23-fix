@@ -196,10 +196,15 @@ func TestAltMemoryCancellationAndTrailers(t *testing.T) {
 	if response.Trailer.Get("X-Reply-End") != "response-trailer" {
 		t.Fatalf("lost response trailer: %+v", response.Trailer)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
 	waiting, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+testAltApiHost+"/waiting", nil)
-	if _, err := client.Do(waiting); !errors.Is(err, context.DeadlineExceeded) {
+	result := make(chan error, 1)
+	go func() {
+		_, err := client.Do(waiting)
+		result <- err
+	}()
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Fatalf("waiting cancellation = %v", err)
 	}
 	response.Body.Close()
@@ -316,8 +321,8 @@ func TestAltMemoryUnsupportedTrailerFallsBackThroughStrategy(t *testing.T) {
 		t.Fatal(err)
 	}
 	// HttpSerial has already consumed and closed the response body.
-	if result.response.StatusCode != http.StatusOK || dialed.Load() != 0 || fallback.Load() != 1 || failed.errorCount != 1 {
-		t.Fatalf("safe carrier fallback: dialed=%d fallback=%d alt failures=%d result=%+v", dialed.Load(), fallback.Load(), failed.errorCount, result)
+	if result.response.StatusCode != http.StatusOK || dialed.Load() != 0 || fallback.Load() != 1 || failed.errorCount != 0 || !failed.lastErrorTime.IsZero() {
+		t.Fatalf("safe carrier fallback: dialed=%d fallback=%d alt failures=%d lastError=%s result=%+v", dialed.Load(), fallback.Load(), failed.errorCount, failed.lastErrorTime, result)
 	}
 }
 

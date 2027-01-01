@@ -22,9 +22,24 @@ import (
 const (
 	altMaxUploadBytes = 64 * 1024
 	altMaxHeaderBytes = 16 * 1024
+	// How long a request waits for the transport's one request slot before it
+	// moves on to the next route. The slot keeps the memory bound; one stalled
+	// request holding it must not queue every other request to its deadline.
+	altSlotWaitTimeout = 500 * time.Millisecond
 )
 
 var errAltRequestMemory = errors.New("alt HTTP request exceeds its retained upload budget")
+var errAltRequestSlotBusy = errors.New("alt HTTP request slot is busy")
+
+// A request alt refused before writing anything says nothing about the route:
+// the transport rejects its shape or its one slot is in use elsewhere.
+func altRequestNoVerdict(err error) bool {
+	if err == errAltRequestMemory || err == errAltRequestSlotBusy {
+		return true
+	}
+	var unsupported *AltQuicUnsupportedRequestError
+	return errors.As(err, &unsupported)
+}
 
 // AltQuicUnsupportedRequestError lets a strategy select another carrier before
 // opening an alt socket or consuming the request body. Alt serves bounded API
@@ -67,11 +82,11 @@ type altQuicConnection struct {
 // normal stop ends the upload first: the peer's H3_NO_ERROR, by which the
 // server says it has what it needs of the request (a bodiless request's FIN
 // can lose that race to an answer already sent), or this response's close.
-// ClientStrategy keeps a written request on its route for the request's
-// whole deadline on that report (preferredHttpAttemptContext,
-// parallelEvalWithRouteHedge); without it, a slow but live POST on an alt
-// route was canceled at the route's share and sent again on the next route
-// (2026-12-10). A RoundTrip that fails has reported before it returns; one
+// The serial evaluator uses that report: with the extender directory in use,
+// a failed request that was written is terminal and is not replayed on another
+// route (httpSerial), as is a request under WithSinglePostAttempt. Otherwise a
+// written POST that fails is replayed on the next route, as it is on tcp. A
+// RoundTrip that fails has reported before it returns; one
 // that returns a response before its upload ends reports when it ends, as
 // HTTP/1 can. RequestStream's own hooks (WroteHeaders and
 // GotFirstResponseByte) still run; GetConn, GotConn and the dial and TLS
@@ -237,13 +252,33 @@ func (self *altQuicBoundedTransport) RoundTrip(request *http.Request) (*http.Res
 		}
 		return nil, validation
 	}
+	slotWait := altSlotWaitTimeout
+	if deadline, ok := request.Context().Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if request.Body != nil {
+				request.Body.Close()
+			}
+			return nil, request.Context().Err()
+		}
+		// Move on with time left for another route, not at the deadline.
+		slotWait = min(slotWait, remaining/2)
+	}
+	slotTimer := time.NewTimer(slotWait)
 	select {
 	case self.slot <- struct{}{}:
+		slotTimer.Stop()
 	case <-request.Context().Done():
+		slotTimer.Stop()
 		if request.Body != nil {
 			request.Body.Close()
 		}
 		return nil, request.Context().Err()
+	case <-slotTimer.C:
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, errAltRequestSlotBusy
 	}
 	ctx, cancel := context.WithCancel(request.Context())
 	body := &altQuicUploadBody{ReadCloser: request.Body}

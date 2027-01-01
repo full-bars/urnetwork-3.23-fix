@@ -2656,7 +2656,7 @@ func (self *clientDialer) Update(handleCtx context.Context, err error, duration 
 		causes := flattenHttpRequestCauses(err)
 		noVerdict := 0 < len(causes)
 		for _, cause := range causes {
-			if cause.err == errPlainHttpRefused || cause.err == errExtenderMemoryBudget {
+			if cause.err == errPlainHttpRefused || cause.err == errExtenderMemoryBudget || altRequestNoVerdict(cause.err) {
 				continue
 			}
 			noVerdict = false
