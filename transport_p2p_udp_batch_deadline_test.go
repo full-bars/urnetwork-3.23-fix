@@ -12,6 +12,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -137,4 +138,159 @@ func TestP2pUdpBatchConnControlWritePastDeadline(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the control packet was not written")
 	}
+}
+
+type p2pUdpBatchWriteResult struct {
+	byteCount int
+	err       error
+}
+
+// newP2pUdpBatchBlockedSocket hands a test a socket blocked in its first write
+// and releases every write after the test closes writeRelease.
+func newP2pUdpBatchBlockedSocket(t *testing.T) (
+	*p2pUdpBatchTestSocket,
+	func(),
+) {
+	t.Helper()
+	socket := newP2pUdpBatchTestSocket(nil)
+	socket.writeEntered = make(chan struct{})
+	socket.writeRelease = make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			close(socket.writeRelease)
+		})
+	}
+	return socket, release
+}
+
+// SetWriteDeadline while a write waits for queue space wakes that write and
+// fails it with the deadline, as net.Conn requires.
+func TestP2pUdpBatchConnSetWriteDeadlineWakesWaitingWrite(t *testing.T) {
+	warmP2pUdpBatchMessagePool()
+	synctest.Test(t, func(t *testing.T) {
+		socket, release := newP2pUdpBatchBlockedSocket(t)
+		connection := newP2pUdpBatchConn(socket, "udp4", 1, 1, false)
+		defer func() {
+			release()
+			connection.Close()
+		}()
+		destination := netip.MustParseAddrPort("127.0.0.1:32133")
+		if _, err := connection.WriteToAddrPort(
+			[]byte{0x80, 1},
+			destination,
+		); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-socket.writeEntered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the writer did not enter the socket write")
+		}
+		if _, err := connection.WriteToAddrPort(
+			[]byte{0x80, 2},
+			destination,
+		); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan p2pUdpBatchWriteResult, 1)
+		go func() {
+			byteCount, err := connection.WriteToAddrPort(
+				[]byte{0x80, 3},
+				destination,
+			)
+			result <- p2pUdpBatchWriteResult{byteCount: byteCount, err: err}
+		}()
+		synctest.Wait()
+		if err := connection.SetWriteDeadline(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case got := <-result:
+			if !errors.Is(got.err, os.ErrDeadlineExceeded) {
+				t.Fatalf(
+					"waiting write result bytes=%d err=%v, want deadline exceeded",
+					got.byteCount,
+					got.err,
+				)
+			}
+		default:
+			t.Fatal("SetWriteDeadline did not wake the waiting write")
+		}
+	})
+}
+
+// Clearing the write deadline while a write waits stops the old deadline from
+// failing it once the queue drains.
+func TestP2pUdpBatchConnClearedDeadlineKeepsWaitingWrite(t *testing.T) {
+	warmP2pUdpBatchMessagePool()
+	synctest.Test(t, func(t *testing.T) {
+		socket, release := newP2pUdpBatchBlockedSocket(t)
+		connection := newP2pUdpBatchConn(socket, "udp4", 1, 1, false)
+		defer func() {
+			release()
+			connection.Close()
+		}()
+		destination := netip.MustParseAddrPort("127.0.0.1:32135")
+		if err := connection.SetWriteDeadline(
+			time.Now().Add(time.Minute),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := connection.WriteToAddrPort(
+			[]byte{0x80, 1},
+			destination,
+		); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-socket.writeEntered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the writer did not enter the socket write")
+		}
+		if _, err := connection.WriteToAddrPort(
+			[]byte{0x80, 2},
+			destination,
+		); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan p2pUdpBatchWriteResult, 1)
+		go func() {
+			byteCount, err := connection.WriteToAddrPort(
+				[]byte{0x80, 3},
+				destination,
+			)
+			result <- p2pUdpBatchWriteResult{byteCount: byteCount, err: err}
+		}()
+		synctest.Wait()
+		if err := connection.SetWriteDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		select {
+		case got := <-result:
+			t.Fatalf(
+				"cleared write deadline failed the waiting write: bytes=%d err=%v",
+				got.byteCount,
+				got.err,
+			)
+		default:
+		}
+		release()
+		select {
+		case got := <-result:
+			if got.err != nil || got.byteCount != 2 {
+				t.Fatalf(
+					"write after the deadline cleared: bytes=%d err=%v",
+					got.byteCount,
+					got.err,
+				)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the write did not finish after the queue drained")
+		}
+	})
 }

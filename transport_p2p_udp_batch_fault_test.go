@@ -72,13 +72,14 @@ func newP2pUdpBatchFaultTestConn(
 ) *p2pUdpBatchConn {
 	ctx, cancel := context.WithCancel(context.Background())
 	connection := &p2pUdpBatchConn{
-		UDPConn:      newP2pUdpBatchTestSocket(nil),
-		ctx:          ctx,
-		cancel:       cancel,
-		writes:       make(chan p2pUdpQueuedWrite, queueSize),
-		batchSize:    batchSize,
-		writer:       writer,
-		spaceMonitor: NewMonitor(),
+		UDPConn:              newP2pUdpBatchTestSocket(nil),
+		ctx:                  ctx,
+		cancel:               cancel,
+		writes:               make(chan p2pUdpQueuedWrite, queueSize),
+		batchSize:            batchSize,
+		writer:               writer,
+		spaceMonitor:         NewMonitor(),
+		writeDeadlineMonitor: NewMonitor(),
 	}
 	if start {
 		connection.workerWaitGroup.Add(1)

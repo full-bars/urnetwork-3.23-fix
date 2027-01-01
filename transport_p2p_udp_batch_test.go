@@ -76,13 +76,14 @@ func newP2pUdpBatchTestConn(
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	connection := &p2pUdpBatchConn{
-		UDPConn:      udpConnection,
-		ctx:          ctx,
-		cancel:       cancel,
-		writes:       make(chan p2pUdpQueuedWrite, queueSize),
-		batchSize:    batchSize,
-		writer:       writer,
-		spaceMonitor: NewMonitor(),
+		UDPConn:              udpConnection,
+		ctx:                  ctx,
+		cancel:               cancel,
+		writes:               make(chan p2pUdpQueuedWrite, queueSize),
+		batchSize:            batchSize,
+		writer:               writer,
+		spaceMonitor:         NewMonitor(),
+		writeDeadlineMonitor: NewMonitor(),
 	}
 	if start {
 		connection.workerWaitGroup.Add(1)
