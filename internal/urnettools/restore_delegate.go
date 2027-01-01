@@ -439,7 +439,11 @@ func resolverNotice(code string, backup bool, custom string) string {
 			names += ", " + u.Host
 		}
 	}
-	return "Encrypted DNS services may see your public address and the names you ask for. Possible recipients include " + names + ".\n"
+	notice := "Encrypted DNS services may see your public address and the names you ask for. Possible recipients include " + names + ".\n"
+	if code == "ir" {
+		notice += "Warning: In tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. With the region off, the provider can fall back to plain DNS, which your network can read.\n"
+	}
+	return notice
 }
 
 // connectionNotice is what the operator should know before a connection setting
