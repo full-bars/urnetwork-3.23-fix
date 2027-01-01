@@ -194,6 +194,11 @@ func platformAuthUncheckedHost(serverName string) error {
 	return fmt.Errorf("%w: redirect to unchecked host %s", ErrPlatformAuthRefused, serverName)
 }
 
+// The refusal of a connection without tls.
+func platformAuthUnencryptedHost(serverName string) error {
+	return fmt.Errorf("%w: unencrypted connection to %s", ErrPlatformAuthRefused, serverName)
+}
+
 // Moves the attempt to the destination of the next hop.
 func (self *platformAuthHttpAttempt) redirect(next *http.Request) {
 	serverName := next.URL.Hostname()
@@ -333,6 +338,10 @@ func (self *PlatformAuthPolicy) sweepHttpConnections() {
 		}
 		return count
 	}()
+	// switched off since these connections were followed
+	if !self.PostQuantum() {
+		return
+	}
 	for range unavailableCount {
 		self.note("", PlatformAuthOutcomeUnavailable)
 	}
@@ -415,6 +424,15 @@ func (self *PlatformAuthPolicy) GuardHttpTransport(endpointUrl string, transport
 	tlsConfig := transport.TLSClientConfig
 	transport.Proxy = nil
 	transport.ForceAttemptHTTP2 = false
+	// net/http dials here for a plain http url, which only a redirect would ask
+	// for, and would carry the credential unencrypted
+	transport.DialContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		if self.refuses() {
+			serverName, _, _ := net.SplitHostPort(address)
+			return nil, platformAuthUnencryptedHost(serverName)
+		}
+		return dialContext(ctx, network, address)
+	}
 	transport.DialTLSContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
 		serverName, _, err := net.SplitHostPort(address)
 		if err != nil {

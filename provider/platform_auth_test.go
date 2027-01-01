@@ -203,6 +203,7 @@ func TestPlatformAuthStatusAndWarnings(t *testing.T) {
 		for range 5 {
 			check.observe("connect.bringyour.com", connect.PlatformAuthOutcomeUnavailable)
 		}
+		check.written.Wait()
 	})
 	if got := strings.Count(out, "[platform-auth]"); got != 1 {
 		t.Fatalf("%d warnings for 5 failures at one time: %q", got, out)
@@ -221,6 +222,7 @@ func TestPlatformAuthStatusAndWarnings(t *testing.T) {
 	captureTlog(t, func() { check.setValue("on") })
 	out = captureTlog(t, func() {
 		check.observe("api.bringyour.com", connect.PlatformAuthOutcomeUnavailable)
+		check.written.Wait()
 	})
 	for _, want := range []string{"connection refused", "4 more"} {
 		if !strings.Contains(out, want) {
@@ -243,6 +245,7 @@ func TestPlatformAuthLinesSayWhatOnDoesToOpenConnections(t *testing.T) {
 	check := installTestPlatformAuth(t, DefaultApiUrl, DefaultConnectUrl, state)
 	warning := captureTlog(t, func() {
 		check.observe("api.bringyour.com", connect.PlatformAuthOutcomeUnavailable)
+		check.written.Wait()
 	})
 	for _, want := range []string{"urnet-tools set platform-auth on", "dials again", "restart claim daemons"} {
 		if !strings.Contains(warning, want) {

@@ -347,3 +347,38 @@ func TestPlatformAuthSwitchDuringADialReconnectsItsSession(t *testing.T) {
 func TestPlatformAuthLiveSwitchKeepsAVerifiedSession(t *testing.T) {
 	runPlatformAuthTestSession(t, true, false)
 }
+
+// A redirect to plain http would send the token or the body unencrypted.
+func TestPlatformAuthGuardedTransportRefusesAPlainHttpRedirect(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		policy := newPlatformAuthTestPolicy(t, platformAuthTestKey(t, 0x01), nil)
+		policy.SetMode(PlatformAuthModeEnforce)
+		address, pool, requests := newPlatformAuthTestSwitchServer(t, true, "http://"+platformAuthTestApiHost+"/end")
+		policy.hostServices = map[string]string{platformAuthTestApiHost: protocol.PlatformServiceApi}
+		transport := &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool.CertPool},
+			DialContext: func(ctx context.Context, network string, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, address)
+			},
+		}
+		defer transport.CloseIdleConnections()
+		policy.GuardHttpTransport("https://"+platformAuthTestApiHost, transport)
+		request, err := http.NewRequest(method, "https://"+platformAuthTestApiHost+"/start", strings.NewReader("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer synthetic")
+		response, err := (&http.Client{Transport: transport}).Do(request)
+		if response != nil {
+			response.Body.Close()
+		}
+		if !errors.Is(err, ErrPlatformAuthRefused) {
+			t.Fatalf("%s: err = %v, want a refusal", method, err)
+		}
+		for _, line := range requests.lines {
+			if strings.Contains(line, " /end ") {
+				t.Fatalf("%s: the redirect was followed: %q", method, requests.lines)
+			}
+		}
+	}
+}

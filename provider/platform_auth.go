@@ -88,6 +88,11 @@ type platformAuthCheck struct {
 	lastReason  string
 	warnedAt    time.Time
 	unwarnedNew uint64
+
+	// observe runs on the dial and request path, so a warning is written off
+	// it, one at a time: a log nobody reads must not stall a connection
+	writing atomic.Bool
+	written sync.WaitGroup
 }
 
 // The installed check, nil before installPlatformAuth and when the pinned roots
@@ -208,22 +213,30 @@ func (self *platformAuthCheck) observe(serverName string, outcome string) {
 	self.failures[outcome] += 1
 	self.lastFailed = true
 	self.lastReason = outcome
-	if !self.warnedAt.IsZero() && now.Sub(self.warnedAt) < platformAuthWarnInterval {
+	if self.writing.Load() || !self.warnedAt.IsZero() && now.Sub(self.warnedAt) < platformAuthWarnInterval {
 		self.unwarnedNew += 1
 		return
 	}
-	if serverName == "" {
+	// a verdict with no host came after its answer was used
+	late := serverName == ""
+	if late {
 		serverName = "an api connection"
 	}
 	result := "connection kept (urnet-tools set platform-auth on closes unchecked connections and refuses each one that fails when it dials again; restart claim daemons so they follow)"
-	if self.value == platformAuthOn {
-		result = "connection refused"
+	if self.value == platformAuthOn && !late {
+		result = "connection refused (an answer already received stays used)"
 	}
 	more := ""
 	if 0 < self.unwarnedNew {
 		more = fmt.Sprintf("; %d more since the last warning", self.unwarnedNew)
 	}
-	tlog("⚠️ [platform-auth] check failed: host=%s reason=%s, %s%s\n", serverName, outcome, result, more)
+	self.writing.Store(true)
+	self.written.Add(1)
+	go func() {
+		defer self.written.Done()
+		defer self.writing.Store(false)
+		tlog("⚠️ [platform-auth] check failed: host=%s reason=%s, %s%s\n", serverName, outcome, result, more)
+	}()
 	self.warnedAt = now
 	self.unwarnedNew = 0
 }
