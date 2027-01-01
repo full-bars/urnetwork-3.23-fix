@@ -1,18 +1,16 @@
 package connect
 
-// The post-quantum check of the platform's servers (platform_auth.go) follows
-// each api connection that answers, so it judges a connection once however
-// many answers it carries. It lets an entry go only when
-// PlatformAuthSettings.HttpConnectionCapacity newer connections push it out
-// (followHttpConnectionWithLock); a connection's close does not. So it keys
-// what it follows by a weak pointer to the connection
-// (platformAuthHttpConnectionKey), and clears a pushed-out slot of its order:
-// a closed connection it follows, or pushed out, must not stay reachable with
-// everything its tls state holds. The sdk builds the policy of every space
-// with connect's default settings (sdk newSpacePlatformAuthPolicy), and a
-// phone's client is PQ-on by default (sdk DefaultPostQuantumEncryption), so on
-// iOS the cap is connect's 64, and nothing charges a followed connection to a
-// ledger.
+// The post-quantum check of the platform's servers (platform_auth.go) judges
+// each api connection once, however many answers it carries. A pending check
+// is capped at PlatformAuthSettings.HttpConnectionCapacity. A verdict must
+// outlive that cap, since the server proves only once per connection, so it is
+// kept until the connection is gone (judgeHttpConnectionWithLock). Both are
+// keyed by a weak pointer to the connection (platformAuthHttpConnectionKey):
+// a closed connection must not stay reachable with everything its tls state
+// holds. The sdk builds the policy of every space with connect's default
+// settings (sdk newSpacePlatformAuthPolicy), a phone's client is PQ-on by
+// default (sdk DefaultPostQuantumEncryption), and nothing charges a followed
+// connection to a ledger.
 
 import (
 	"context"
@@ -218,7 +216,7 @@ func newMemoryBoundIosPlatformAuthApi(t *testing.T, front *platformAuthTestFront
 }
 
 // One api request on a new connection, armed and observed by policy as the
-// strategy's attempts are (armHttpRequest, observe), its connection closed
+// strategy's attempts are (armHttpRequest, do), its connection closed
 // after the answer, as the transport's idle close closes it.
 func (self *memoryBoundIosPlatformAuthApi) request(policy *PlatformAuthPolicy) {
 	self.t.Helper()
@@ -248,8 +246,7 @@ func (self *memoryBoundIosPlatformAuthApi) request(policy *PlatformAuthPolicy) {
 	if attempt == nil {
 		self.t.Fatal("a PQ-on client's api request was not armed")
 	}
-	response, err := (&http.Client{Transport: transport}).Do(armed)
-	attempt.observe(response, err)
+	response, err := attempt.do(&http.Client{Transport: transport}, armed)
 	if err != nil {
 		self.t.Fatal(err)
 	}
@@ -284,34 +281,25 @@ type memoryBoundIosPlatformAuthRound struct {
 	connectionCount int
 	limit           int
 	h2Count         int
-	// the policy's entries once every connection closed
-	followedCount int
-	// the closed connections still reachable while the policy follows them,
-	// and once it no longer does
-	pinnedCount         int
-	releasedPinnedCount int
-	// what the follow keeps reachable: the retained bytes it releases
+	// the policy's pending and judged entries once every connection closed
+	pendingCount int
+	judgedCount  int
+	// the closed connections still reachable while the policy keeps its
+	// entries
+	pinnedCount int
+	// what the entries keep reachable: the retained bytes dropping them
+	// releases
 	pinnedByteCount int64
 }
 
-func (self memoryBoundIosPlatformAuthRound) perPinnedByteCount() int64 {
-	if self.pinnedCount == 0 {
-		return 0
-	}
-	return self.pinnedByteCount / int64(self.pinnedCount)
-}
-
 // The api connections of an iOS device's space: each answered connection is
-// followed by its PQ-on policy, and the device opens a new one for each api
+// judged by its PQ-on policy, and the device opens a new one for each api
 // burst after the transport's 90-second idle close, each network change and
 // each dialer a race tries. Rounds of 8, 64 and 128 connections, each closed
-// after its answer: the policy follows exactly min(connections,
-// HttpConnectionCapacity), no closed connection it no longer follows stays
-// reachable, and what the closed connections it keeps reachable retain must
-// fit memoryBoundIosUnledgeredByteCount, as must the cap times what one closed
-// connection retains. The bytes are what dropping the policy's follow
-// releases, a heap delta in the shared test process: a round of 64 moves it by
-// about 1.5 MB, far past the process's noise.
+// after its answer: no closed connection stays reachable, the policy keeps at
+// most one verdict per connection and no more than the cap pending, and what
+// its entries retain fits memoryBoundIosUnledgeredByteCount. The bytes are
+// what dropping the entries releases, a heap delta in the shared test process.
 func TestMemoryBoundIosPlatformAuthClosedApiConnectionsFitTheUnledgeredAllowance(t *testing.T) {
 	MessagePoolStats()
 	root := platformAuthTestKey(t, 0x01)
@@ -334,50 +322,48 @@ func TestMemoryBoundIosPlatformAuthClosedApiConnectionsFitTheUnledgeredAllowance
 			synctest.Wait()
 			held := readMemoryBoundIosRetained()
 			pinnedCount := api.reachableCount()
-			followedCount := func() int {
+			pendingCount, judgedCount := func() (int, int) {
 				policy.stateLock.Lock()
 				defer policy.stateLock.Unlock()
-				followedCount := len(policy.httpConnections)
-				clear(policy.httpConnections)
+				pendingCount := len(policy.httpConnections)
+				judgedCount := len(policy.httpJudged)
+				policy.httpConnections = nil
 				policy.httpConnectionOrder = nil
-				return followedCount
+				policy.httpJudged = nil
+				return pendingCount, judgedCount
 			}()
 			released := readMemoryBoundIosRetained()
 			rounds = append(rounds, memoryBoundIosPlatformAuthRound{
-				connectionCount:     connectionCount,
-				limit:               settings.HttpConnectionCapacity,
-				h2Count:             api.h2Count,
-				followedCount:       followedCount,
-				pinnedCount:         pinnedCount,
-				releasedPinnedCount: api.reachableCount(),
-				pinnedByteCount:     held.since(released).byteCount(),
+				connectionCount: connectionCount,
+				limit:           settings.HttpConnectionCapacity,
+				h2Count:         api.h2Count,
+				pendingCount:    pendingCount,
+				judgedCount:     judgedCount,
+				pinnedCount:     pinnedCount,
+				pinnedByteCount: held.since(released).byteCount(),
 			})
 			api.close()
 			synctest.Wait()
 		})
 	}
 	for _, round := range rounds {
-		t.Logf("[memory-bound-ios] platform auth connections=%d h2=%d limit=%d followed=%d pinned=%d released_pinned=%d pinned_bytes=%d per_pinned=%d limit_bound=%d allowance=%d",
-			round.connectionCount, round.h2Count, round.limit, round.followedCount, round.pinnedCount, round.releasedPinnedCount,
-			round.pinnedByteCount, round.perPinnedByteCount(), int64(round.limit)*round.perPinnedByteCount(), memoryBoundIosUnledgeredByteCount)
+		t.Logf("[memory-bound-ios] platform auth connections=%d h2=%d limit=%d pending=%d judged=%d pinned=%d pinned_bytes=%d allowance=%d",
+			round.connectionCount, round.h2Count, round.limit, round.pendingCount, round.judgedCount, round.pinnedCount,
+			round.pinnedByteCount, memoryBoundIosUnledgeredByteCount)
 	}
 	for _, round := range rounds {
 		if round.h2Count != round.connectionCount {
 			t.Errorf("%d of %d api answers came over h2, as the platform's do", round.h2Count, round.connectionCount)
 		}
-		if round.followedCount != min(round.connectionCount, round.limit) {
-			t.Errorf("the policy follows %d of %d closed api connections under a cap of %d", round.followedCount, round.connectionCount, round.limit)
+		if round.limit < round.pendingCount || round.connectionCount < round.judgedCount {
+			t.Errorf("%d pending and %d judged entries for %d connections under a cap of %d", round.pendingCount, round.judgedCount, round.connectionCount, round.limit)
 		}
-		if round.followedCount < round.pinnedCount {
-			t.Errorf("%d closed api connections stay reachable while the policy follows %d", round.pinnedCount, round.followedCount)
+		if round.pinnedCount != 0 {
+			t.Errorf("%d closed api connections stay reachable", round.pinnedCount)
 		}
 		if memoryBoundIosUnledgeredByteCount < round.pinnedByteCount {
-			t.Errorf("%d closed api connections the policy follows retain %d bytes, past the %d an unledgered count may hold on iOS",
-				round.pinnedCount, round.pinnedByteCount, memoryBoundIosUnledgeredByteCount)
-		}
-		if bound := int64(round.limit) * round.perPinnedByteCount(); 0 < round.pinnedCount && memoryBoundIosUnledgeredByteCount < bound {
-			t.Errorf("HttpConnectionCapacity %d allows %d bytes of closed api connections (%d each), past the %d an unledgered count may hold on iOS",
-				round.limit, bound, round.perPinnedByteCount(), memoryBoundIosUnledgeredByteCount)
+			t.Errorf("%d connections' entries retain %d bytes, past the %d an unledgered count may hold on iOS",
+				round.connectionCount, round.pinnedByteCount, memoryBoundIosUnledgeredByteCount)
 		}
 	}
 }

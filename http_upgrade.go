@@ -498,7 +498,10 @@ func dialH1MessagesWithinDeadline(ctx context.Context, address string, header ht
 		RecordH1PlusSelection(stats, time.Since(start), err)
 		if err == nil {
 			if upgraded, ok := conn.(*httpUpgradeConn); ok {
-				platformAuth.observe(conn, upgraded.platformAuthProof)
+				// the session is long lived and must not keep the proof
+				proof := upgraded.platformAuthProof
+				upgraded.platformAuthProof = ""
+				platformAuth.observe(conn, proof)
 			}
 			framed, frameErr := NewFramedMessageConn(conn, protocol, maximum, stats)
 			if frameErr != nil {

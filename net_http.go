@@ -1653,8 +1653,7 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 		// a PQ-on client asks the platform to prove itself (platform_auth.go)
 		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
-		response, err := httpClientForRequest(httpClient, attemptRequest).Do(attemptRequest)
-		platformAuthAttempt.observe(response, err)
+		response, err := platformAuthAttempt.do(httpClientForRequest(httpClient, attemptRequest), attemptRequest)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1749,8 +1748,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			client = &once
 		}
-		response, err := client.Do(attemptRequest)
-		platformAuthAttempt.observe(response, err)
+		response, err := platformAuthAttempt.do(client, attemptRequest)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1790,8 +1788,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		// a PQ-on client asks the platform to prove itself (platform_auth.go)
 		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
-		response, err := httpClientForRequest(httpClient, attemptRequest).Do(attemptRequest)
-		platformAuthAttempt.observe(response, err)
+		response, err := platformAuthAttempt.do(httpClientForRequest(httpClient, attemptRequest), attemptRequest)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {

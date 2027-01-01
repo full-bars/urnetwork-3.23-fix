@@ -37,6 +37,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 	"weak"
@@ -50,13 +51,15 @@ import (
 // The most of an answer a check reads: the proof's header and a small body.
 const platformAuthMaxAnswerBytes = 64 * 1024
 
+// The code a check's QUIC stream is canceled with when the check gives up on
+// it. The connection goes on.
+const platformAuthQuicAbandonedStreamCode quic.StreamErrorCode = 0
+
 // The key an http connection is followed by: a weak pointer to the
 // connection, so following it keeps nothing of it reachable (its tls state and
-// buffers, about 23 KB) once net/http closes and drops it. A judged entry only
-// keeps a later answer on the same live connection from being judged again,
-// and the key of a connection that is gone matches no later connection. A
-// connection whose type is not a pointer cannot be weakly referenced, and is
-// its own key.
+// buffers, about 23 KB) once net/http closes and drops it. The key of a
+// connection that is gone matches no later connection. A connection whose type
+// is not a pointer cannot be weakly referenced, and is its own key.
 func platformAuthHttpConnectionKey(conn net.Conn) any {
 	value := reflect.ValueOf(conn)
 	if value.Kind() == reflect.Pointer && !value.IsNil() {
@@ -65,23 +68,25 @@ func platformAuthHttpConnectionKey(conn net.Conn) any {
 	return conn
 }
 
-// One http connection's check, followed by its answers.
+// One http connection's pending check, followed by its answers.
 type platformAuthHttpConnection struct {
-	// when its first answer without a proof came; zero once judged
+	// when its first answer without a proof came
 	firstSeen time.Time
-	// judged: verified, failed or unavailable, counted once
+	// judged, kept here only under a key that is not weak
+	// (judgeHttpConnectionWithLock)
 	done bool
 }
 
-// One api attempt's check: the host and service it asked of, and the
-// connection its request went on. Safe for concurrent use.
+// One api attempt's check: the host and service its current hop asked of, and
+// the connection that hop's request went on. Safe for concurrent use.
 type platformAuthHttpAttempt struct {
-	policy     *PlatformAuthPolicy
-	serverName string
-	service    string
+	policy *PlatformAuthPolicy
 
 	stateLock sync.Mutex
-	conn      net.Conn
+	// empty when the current hop goes to a host that is not asked
+	serverName string
+	service    string
+	conn       net.Conn
 }
 
 // Arms an api attempt: the request asks for a proof, and the connection it is
@@ -125,15 +130,69 @@ func (self *platformAuthHttpAttempt) observe(response *http.Response, err error)
 	if self == nil || err != nil || response == nil {
 		return
 	}
-	conn := func() net.Conn {
+	serverName, service, conn := func() (string, string, net.Conn) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return self.conn
+		return self.serverName, self.service, self.conn
 	}()
-	if conn == nil {
+	if serverName == "" || conn == nil {
 		return
 	}
-	self.policy.observeHttpResponse(self.serverName, self.service, conn, response.ProtoMajor, response.Header.Get(PlatformAuthProofHeader))
+	self.policy.observeHttpResponse(serverName, service, conn, response.ProtoMajor, response.Header.Get(PlatformAuthProofHeader))
+}
+
+// Sends an armed request on client and checks what answers it. A nil attempt
+// (a request that was not armed) is a plain Do.
+func (self *platformAuthHttpAttempt) do(client *http.Client, request *http.Request) (*http.Response, error) {
+	if self != nil {
+		client = self.observeRedirects(client)
+	}
+	response, err := client.Do(request)
+	self.observe(response, err)
+	return response, err
+}
+
+// A copy of client that checks the answer of each redirect it follows, which
+// Do never returns, and asks the next destination for a proof only when the
+// policy checks it. net/http has copied the first hop's header to next by the
+// time CheckRedirect runs, so the ask is set or removed here.
+func (self *platformAuthHttpAttempt) observeRedirects(client *http.Client) *http.Client {
+	checkRedirect := client.CheckRedirect
+	if checkRedirect == nil {
+		checkRedirect = apiCheckRedirect
+	}
+	owned := *client
+	owned.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		err := checkRedirect(next, via)
+		if err == http.ErrUseLastResponse {
+			// not followed: Do returns this answer
+			return err
+		}
+		self.observe(next.Response, nil)
+		if err == nil {
+			self.redirect(next)
+		}
+		return err
+	}
+	return &owned
+}
+
+// Moves the attempt to the destination of the next hop.
+func (self *platformAuthHttpAttempt) redirect(next *http.Request) {
+	serverName := next.URL.Hostname()
+	service, ok := self.policy.service(serverName)
+	ask := ok && service == protocol.PlatformServiceApi && next.URL.Scheme == "https"
+	if ask {
+		next.Header.Set(PlatformAuthRequestHeader, self.policy.requestHeaderValue())
+	} else {
+		next.Header.Del(PlatformAuthRequestHeader)
+		serverName = ""
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.serverName = serverName
+	self.service = service
+	self.conn = nil
 }
 
 // Judges one answer of an asking request on conn. The server proves on the
@@ -148,30 +207,24 @@ func (self *PlatformAuthPolicy) observeHttpResponse(serverName string, service s
 	check, unavailable := func() (bool, bool) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		state := self.httpConnections[key]
-		if state != nil && state.done {
+		if self.httpConnectionJudgedWithLock(key) {
 			return false, false
-		}
-		if state == nil {
-			state = &platformAuthHttpConnection{}
-			self.followHttpConnectionWithLock(key, state)
 		}
 		if proofValue != "" {
-			state.done = true
+			self.judgeHttpConnectionWithLock(key)
 			return true, false
 		}
-		if protoMajor < 2 {
-			state.done = true
-			return false, true
+		if 2 <= protoMajor {
+			state := self.httpConnections[key]
+			if state == nil {
+				self.followHttpConnectionWithLock(key, &platformAuthHttpConnection{firstSeen: now})
+				return false, false
+			}
+			if 0 < self.settings.HttpConnectionGrace && now.Sub(state.firstSeen) < self.settings.HttpConnectionGrace {
+				return false, false
+			}
 		}
-		if state.firstSeen.IsZero() {
-			state.firstSeen = now
-			return false, false
-		}
-		if 0 < self.settings.HttpConnectionGrace && now.Sub(state.firstSeen) < self.settings.HttpConnectionGrace {
-			return false, false
-		}
-		state.done = true
+		self.judgeHttpConnectionWithLock(key)
 		return false, true
 	}()
 	if check {
@@ -181,6 +234,52 @@ func (self *PlatformAuthPolicy) observeHttpResponse(serverName string, service s
 	}
 	if unavailable {
 		self.note(serverName, PlatformAuthOutcomeUnavailable)
+	}
+}
+
+// Whether the connection of key was already judged.
+func (self *PlatformAuthPolicy) httpConnectionJudgedWithLock(key any) bool {
+	if weakKey, ok := key.(weak.Pointer[byte]); ok {
+		_, judged := self.httpJudged[weakKey]
+		return judged
+	}
+	state := self.httpConnections[key]
+	return state != nil && state.done
+}
+
+// Records the connection of key as judged. The server proves only on a
+// connection's first answer, so the verdict must last as long as the
+// connection does, however many newer ones come: it is kept outside the
+// capped follow, by weak key, and dropped only after the connection is gone.
+// A key that is not weak would keep its connection reachable, so it stays in
+// the capped follow.
+func (self *PlatformAuthPolicy) judgeHttpConnectionWithLock(key any) {
+	weakKey, ok := key.(weak.Pointer[byte])
+	if !ok {
+		if state := self.httpConnections[key]; state != nil {
+			state.done = true
+		} else {
+			self.followHttpConnectionWithLock(key, &platformAuthHttpConnection{done: true})
+		}
+		return
+	}
+	if _, followed := self.httpConnections[key]; followed {
+		delete(self.httpConnections, key)
+		if i := slices.Index(self.httpConnectionOrder, key); 0 <= i {
+			// clears the vacated slot of the backing array
+			self.httpConnectionOrder = slices.Delete(self.httpConnectionOrder, i, i+1)
+		}
+	}
+	self.httpJudged[weakKey] = struct{}{}
+	// swept each time the count doubles, so it stays near the live
+	// connections at an amortized constant cost
+	if self.httpJudgedSweepCount <= len(self.httpJudged) {
+		for judgedKey := range self.httpJudged {
+			if judgedKey.Value() == nil {
+				delete(self.httpJudged, judgedKey)
+			}
+		}
+		self.httpJudgedSweepCount = max(2*len(self.httpJudged), self.settings.HttpConnectionCapacity)
 	}
 }
 
@@ -209,9 +308,9 @@ func (self *PlatformAuthPolicy) sweepHttpConnections() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		count := 0
-		for _, state := range self.httpConnections {
+		for key, state := range self.httpConnections {
 			if !state.done && !state.firstSeen.IsZero() && self.settings.HttpConnectionGrace <= now.Sub(state.firstSeen) {
-				state.done = true
+				self.judgeHttpConnectionWithLock(key)
 				count += 1
 			}
 		}
@@ -226,7 +325,7 @@ func (self *PlatformAuthPolicy) sweepHttpConnections() {
 func (self *PlatformAuthPolicy) markHttpConnectionChecked(conn net.Conn) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.followHttpConnectionWithLock(platformAuthHttpConnectionKey(conn), &platformAuthHttpConnection{done: true})
+	self.judgeHttpConnectionWithLock(platformAuthHttpConnectionKey(conn))
 }
 
 // The api's tls dial. A refusing client's new connection to a checked host is
@@ -521,6 +620,7 @@ func (self *PlatformAuthPolicy) runQuicCheck(ctx context.Context, serverName str
 		requestStream.SetWriteDeadline(deadline)
 	}
 	if _, err := requestStream.Write(encodedRequest); err != nil {
+		requestStream.CancelWrite(platformAuthQuicAbandonedStreamCode)
 		self.returnReport(report)
 		return err
 	}
@@ -534,12 +634,19 @@ func (self *PlatformAuthPolicy) runQuicCheck(ctx context.Context, serverName str
 			return err
 		}
 		// no answer in time from a live connection: an older server
+		go platformAuthQuicCancelLateAnswer(conn)
 		return self.note(serverName, PlatformAuthOutcomeUnavailable)
 	}
 	if deadline, ok := answerCtx.Deadline(); ok {
 		answerStream.SetReadDeadline(deadline)
 	}
-	answer, err := io.ReadAll(io.LimitReader(answerStream, protocol.PlatformAuthProofMaxSize+256))
+	const answerLimit = protocol.PlatformAuthProofMaxSize + 256
+	answer, err := io.ReadAll(io.LimitReader(answerStream, answerLimit))
+	if err != nil || answerLimit <= len(answer) {
+		// stopped short of the stream's end, which would keep it and what it
+		// buffered for as long as the connection. A no-op on a finished stream.
+		answerStream.CancelRead(platformAuthQuicAbandonedStreamCode)
+	}
 	if err != nil {
 		if conn.Context().Err() != nil {
 			return err
@@ -554,4 +661,17 @@ func (self *PlatformAuthPolicy) runQuicCheck(ctx context.Context, serverName str
 		return self.note(serverName, PlatformAuthOutcomeUnavailable)
 	}
 	return self.note(serverName, self.verify(service, exporter, proof))
+}
+
+// Cancels an answer that starts after its check stopped waiting, which would
+// otherwise sit unread on the connection. The server opens no other
+// unidirectional stream. Returns with the connection.
+func platformAuthQuicCancelLateAnswer(conn *quic.Conn) {
+	defer func() {
+		// a check must never take the client down
+		recover()
+	}()
+	if stream, err := conn.AcceptUniStream(conn.Context()); err == nil {
+		stream.CancelRead(platformAuthQuicAbandonedStreamCode)
+	}
 }

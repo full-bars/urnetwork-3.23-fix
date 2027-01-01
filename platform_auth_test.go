@@ -265,8 +265,7 @@ func platformAuthTestApiRequest(t *testing.T, policy *PlatformAuthPolicy, client
 	if request.Header.Get(PlatformAuthRequestHeader) != "" {
 		t.Fatal("arming wrote the caller's request header")
 	}
-	response, err := client.Do(armed)
-	attempt.observe(response, err)
+	response, err := attempt.do(client, armed)
 	if err != nil {
 		t.Fatal(err)
 	}
