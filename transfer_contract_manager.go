@@ -158,6 +158,10 @@ type ContractManagerStats struct {
 	// Contract requests not sent because unretired close reports held
 	// ContractManagerSettings.CloseReportHoldByteCount or more.
 	CloseReportHoldDropCount int64
+	// Holds started by a rate-limited contract request, and requests a hold
+	// did not send.
+	CreateContractRateLimitHoldCount int64
+	CreateContractRateLimitDropCount int64
 	// contract id -> byte count
 	ContractOpenByteCounts map[Id]ByteCount
 	// contract id -> contract key
@@ -286,6 +290,10 @@ func DefaultContractManagerSettingsWithBufferSize(bufferSize int) *ContractManag
 		CloseReportQueueByteCount:     closeReportQueueByteCount,
 		CloseReportHoldByteCount:      2 * closeReportQueueByteCount,
 
+		CreateContractRateLimitBackoffMin: 5 * time.Second,
+		CreateContractRateLimitBackoffMax: 10 * time.Second,
+		CreateContractRateLimitJitter:     0.5,
+
 		ProtocolVersion: DefaultProtocolVersion,
 	}
 }
@@ -341,6 +349,14 @@ type ContractManagerSettings struct {
 	CloseReportHoldByteCount ByteCount
 
 	ProtocolVersion int
+
+	// After a contract request is refused as a rate limit (a 429), this client
+	// sends no contract request for a hold that starts at Min and doubles per
+	// consecutive rate limit up to Max, spread by Jitter around that value.
+	// Sequences keep waiting meanwhile. A nonpositive Min disables the hold.
+	CreateContractRateLimitBackoffMin time.Duration
+	CreateContractRateLimitBackoffMax time.Duration
+	CreateContractRateLimitJitter     float64
 
 	ContractStatsEpoch time.Duration
 
@@ -402,6 +418,11 @@ type ContractManager struct {
 	closeReportHeld               bool
 	activeCloseReportSyncCount    int
 	queuedCloseReports            []*closeReportDelivery
+
+	// Rate-limit hold state, protected by mutex (transfer_contract_retry.go).
+	createContractRateLimitStreak    int
+	createContractRateLimitHolds     uint64
+	createContractRateLimitHoldUntil time.Time
 
 	// Per-destination denial backoff: destination ID -> denial state.
 	denialCooldowns map[Id]denialState
@@ -1350,7 +1371,8 @@ func (self *ContractManager) addContract(contractKey ContractKey, contract *prot
 // round-trip feeds the backend degradation state so the send sequence skips
 // issuing new requests while the backend is degraded (see isBackendDegraded).
 func (self *ContractManager) CreateContract(contractKey ContractKey, contractSeqIndex uint64, minByteCount ByteCount) {
-	if self.closeReportRequestHeld() {
+	sentHoldCount, ok := self.admitCreateContract(time.Now())
+	if !ok {
 		return
 	}
 
@@ -1382,6 +1404,7 @@ func (self *ContractManager) CreateContract(contractKey ContractKey, contractSeq
 		func(resultFrames []*protocol.Frame, err error) {
 			if err == nil {
 				noteBackendSuccess()
+				self.noteCreateContractCompleted()
 				// Only a direct platform reply can supply a clock sample. A peer can replay a contract.
 				self.client.platformClock.observeContractIds(createContractResultContractIds(resultFrames), sent, time.Now())
 				// [contract] acquired is logged in HandleControlFrame on the
@@ -1396,6 +1419,15 @@ func (self *ContractManager) CreateContract(contractKey ContractKey, contractSeq
 				case <-self.client.Done():
 					// no need to log warnings when the client closes
 				default:
+					if controlRateLimited(err) {
+						// the platform answered, so this says nothing about
+						// the backend: hold only this client
+						hold := self.noteCreateContractRateLimited(sentHoldCount, time.Now())
+						if ok, suppressed := oobRateLimitThrottle.Allow(time.Now()); ok {
+							self.client.log.Infof("⚠️ [contract]oob rate limited, hold %s = %s (%d suppressed)\n", hold, err, suppressed)
+						}
+						return
+					}
 					noteBackendFailure()
 					// an exhausted request's own message names no cause: the
 					// line names the causes its attempts retained
@@ -1726,8 +1758,12 @@ func (self *ContractManager) LocalStats() *ContractManagerStats {
 		CloseReportOverShareCount:     self.localStats.CloseReportOverShareCount,
 		CloseReportOverShareByteCount: self.closeReportOverShareByteCount,
 		CloseReportHoldDropCount:      self.localStats.CloseReportHoldDropCount,
-		ContractOpenByteCounts:        maps.Clone(self.localStats.ContractOpenByteCounts),
-		ContractOpenKeys:              maps.Clone(self.localStats.ContractOpenKeys),
+
+		CreateContractRateLimitHoldCount: self.localStats.CreateContractRateLimitHoldCount,
+		CreateContractRateLimitDropCount: self.localStats.CreateContractRateLimitDropCount,
+
+		ContractOpenByteCounts: maps.Clone(self.localStats.ContractOpenByteCounts),
+		ContractOpenKeys:       maps.Clone(self.localStats.ContractOpenKeys),
 		// ContractOpenDestinationIds: maps.Clone(self.localStats.ContractOpenDestinationIds),
 		ContractCloseByteCount:        self.localStats.ContractCloseByteCount,
 		ReceiveContractCloseByteCount: self.localStats.ReceiveContractCloseByteCount,

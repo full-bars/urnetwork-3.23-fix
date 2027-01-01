@@ -164,12 +164,16 @@ func DefaultClientSettingsNoNetworkEvents() *ClientSettings {
 
 func DefaultSendBufferSettings() *SendBufferSettings {
 	return &SendBufferSettings{
-		CreateContractTimeout:       60 * time.Second,
-		CreateContractRetryInterval: 5 * time.Second,
-		MinResendInterval:           2 * time.Second,
-		RttMinResendInterval:        300 * time.Millisecond,
-		MaxResendInterval:           8 * time.Second,
-		UnreliableMaxResendInterval: 2 * time.Second,
+		CreateContractTimeout: 60 * time.Second,
+		// the first request often loses the race to a fresh route, so ask
+		// again soon and back off from there
+		CreateContractRetryInterval:    1 * time.Second,
+		CreateContractRetryMaxInterval: 5 * time.Second,
+		CreateContractRetryJitter:      0.5,
+		MinResendInterval:              2 * time.Second,
+		RttMinResendInterval:           300 * time.Millisecond,
+		MaxResendInterval:              8 * time.Second,
+		UnreliableMaxResendInterval:    2 * time.Second,
 		// no backoff
 		// ResendBackoffScale: 0,
 		RttScale:             1.2,
@@ -1921,6 +1925,12 @@ func (self *Client) Flush() {
 type SendBufferSettings struct {
 	CreateContractTimeout       time.Duration
 	CreateContractRetryInterval time.Duration
+	// The retry interval doubles from CreateContractRetryInterval up to this.
+	// Nonpositive keeps it fixed.
+	CreateContractRetryMaxInterval time.Duration
+	// Each retry wait is drawn around its interval by this fraction, so
+	// sequences refused together do not ask again together.
+	CreateContractRetryJitter float64
 
 	// resend timeout is the initial time between successive send attempts. Does linear backoff
 	MinResendInterval           time.Duration
@@ -3988,8 +3998,9 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 		// CreateContract callbacks can raise, clear or let expire between
 		// retries. Keeping a running maximum instead held a 15-60s wait
 		// after the denial had already cleared.
+		scheduledInterval := self.sendBufferSettings.CreateContractRetryInterval
 		retryInterval := func() time.Duration {
-			interval := self.sendBufferSettings.CreateContractRetryInterval
+			interval := scheduledInterval
 			if isBackendDegraded() {
 				interval = 30 * time.Second
 			}
@@ -4040,9 +4051,18 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 				)
 			}
 
-			if traceNextContract(min(timeout, retryInterval())) {
+			wait := jitterContractRetryWait(
+				retryInterval(),
+				self.sendBufferSettings.CreateContractRetryJitter,
+				nil,
+			)
+			if traceNextContract(min(timeout, wait)) {
 				return true
 			}
+			scheduledInterval = nextCreateContractRetryInterval(
+				scheduledInterval,
+				self.sendBufferSettings.CreateContractRetryMaxInterval,
+			)
 		}
 	}
 

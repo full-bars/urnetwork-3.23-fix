@@ -2,10 +2,20 @@ package connect
 
 import (
 	"context"
+	mathrand "math/rand/v2"
 	"sync"
 	"time"
 
 	"github.com/urnetwork/connect/protocol"
+)
+
+// A failed ControlSyncOob send waits this long before its first retry. The
+// nominal wait doubles per further failure up to the cap, and each wait is drawn
+// from [d/2, d), so clients the platform refused together neither retry once a
+// second nor in step.
+const (
+	controlSyncOobRetryTimeout    = 1 * time.Second
+	controlSyncOobRetryMaxTimeout = 30 * time.Second
 )
 
 // ControlSyncOob is like ControlSync, but delivers control messages via the
@@ -20,9 +30,8 @@ type ControlSyncOob struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	client       *Client
-	scopeTag     string
-	retryTimeout time.Duration
+	client   *Client
+	scopeTag string
 
 	sendLock  sync.Mutex
 	syncCount uint64
@@ -32,11 +41,10 @@ func NewControlSyncOob(ctx context.Context, client *Client, scopeTag string) *Co
 	cancelCtx, cancel := context.WithCancel(ctx)
 
 	return &ControlSyncOob{
-		ctx:          cancelCtx,
-		cancel:       cancel,
-		client:       client,
-		scopeTag:     scopeTag,
-		retryTimeout: 1 * time.Second,
+		ctx:      cancelCtx,
+		cancel:   cancel,
+		client:   client,
+		scopeTag: scopeTag,
 	}
 }
 
@@ -65,6 +73,10 @@ func (self *ControlSyncOob) Send(frame *protocol.Frame, ackCallback AckFunction)
 	self.sendLock.Unlock()
 
 	handleCtx, handleCancel := context.WithCancel(self.ctx)
+
+	// attempts of one send run one at a time, each launched from the previous
+	// attempt's callback, so only one of them touches this
+	nominalRetryTimeout := controlSyncOobRetryTimeout
 
 	var send func()
 	send = func() {
@@ -99,11 +111,14 @@ func (self *ControlSyncOob) Send(frame *protocol.Frame, ackCallback AckFunction)
 					handleCancel()
 					return
 				}
-				self.client.log.V(2).Infof("[control-oob][%d]retry scope = %s err = %s\n", syncIndex, self.scopeTag, err)
+				half := nominalRetryTimeout / 2
+				retryTimeout := half + time.Duration(mathrand.Int64N(int64(half)))
+				nominalRetryTimeout = min(2*nominalRetryTimeout, controlSyncOobRetryMaxTimeout)
+				self.client.log.V(2).Infof("[control-oob][%d]retry scope = %s in %s err = %s\n", syncIndex, self.scopeTag, retryTimeout, err)
 				select {
 				case <-handleCtx.Done():
 				case <-self.client.Done():
-				case <-time.After(self.retryTimeout):
+				case <-time.After(retryTimeout):
 					go HandleError(send, handleCancel)
 				}
 			},
