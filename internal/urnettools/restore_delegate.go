@@ -441,7 +441,7 @@ func resolverNotice(code string, backup bool, custom string) string {
 	}
 	notice := "Encrypted DNS services may see your public address and the names you ask for. Possible recipients include " + names + ".\n"
 	if code == "ir" {
-		notice += "Warning: In tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. With the region off, the provider can fall back to plain DNS, which your network can read.\n"
+		notice += "Warning: In tests from Iran in December 2026, the built-in encrypted DNS servers did not answer. With this region set, the provider may not find URnetwork. Leave the region off unless you have an encrypted DNS server that works from Iran. To add one, use its IP address, for example: urnet-tools set dns-servers https://192.0.2.10/dns-query (put your server's address in place of 192.0.2.10; its certificate must cover that address). With the region off, the provider can fall back to plain DNS, which your network can read.\n"
 	}
 	return notice
 }
