@@ -342,6 +342,8 @@ func DefaultConnectSettings() *ConnectSettings {
 
 		ExtenderDnsRaceStagger:      1 * time.Second,
 		ExtenderDnsRaceStallTimeout: 2 * time.Second,
+
+		DialPreferenceTimeout: 1 * time.Second,
 	}
 }
 
@@ -454,6 +456,18 @@ type ConnectSettings struct {
 	Resolver      *net.Resolver
 
 	DialContextSettings *DialContextSettings
+
+	// When set, names addresses that a stream dial of a host tries before it
+	// resolves the name (net_dial_preference.go): a process that runs beside
+	// a platform service prefers its own host's address of it. Nil, which
+	// every app is, resolves every name.
+	DialPreference DialPreference
+	// How long a preferred address may take to connect before the dial
+	// resolves the name. One second by default: a preferred address is on the
+	// dialing host, where a connect takes well under a millisecond, so only
+	// one that drops the dial reaches it. Non-positive leaves the dial's own
+	// bounds.
+	DialPreferenceTimeout time.Duration
 
 	// WebRtcExtenderCarrier, when set, is the dial side of the peer-to-peer
 	// webrtc extender carrier (EXTENDER.md S, net_extender_webrtc.go): it
@@ -574,7 +588,11 @@ func (self *ConnectSettings) DialContext(ctx context.Context, network string, ad
 		}
 	}
 
-	conn, err := dialContext(ctx, network, addr)
+	conn := self.dialPreferred(ctx, network, addr, dialContext)
+	var err error
+	if conn == nil {
+		conn, err = dialContext(ctx, network, addr)
+	}
 	if log := loggerOrDefault(self.Log).V(2); log.Enabled() {
 		// the address is printed as it was dialed and the error as it came
 		// back, so a failed proxied dial says which proxy it reached; only a
@@ -589,6 +607,14 @@ func (self *ConnectSettings) DialContext(ctx context.Context, network string, ad
 		conn = self.ConnWrapper(conn)
 	}
 	return conn, err
+}
+
+// isZonedIPLiteralDialHost catches the one literal shape isIPLiteralDialAddr
+// does not: a scoped v6 literal ("fe80::1%en0"), which net.ParseIP rejects
+// but a dialer accepts.
+func isZonedIPLiteralDialHost(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil
 }
 
 // NetDialer builds a fresh net.Dialer from the settings' connect timeout,
