@@ -392,3 +392,49 @@ func TestAltDialersReportTheirRequestsWritten(t *testing.T) {
 		}
 	}
 }
+
+// A server can answer before it reads the body. The request's slot is held
+// until the upload has finished and reported its write, so the next request
+// never runs beside it.
+func TestAltH3JoinsItsUploadBeforeTheSlotIsFree(t *testing.T) {
+	altFailureTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "answer")
+		w.(http.Flusher).Flush()
+	}), func(t *testing.T, network *h3FakeNetwork, api *altFailureApi, client *http.Client) {
+		body, writer := io.Pipe()
+		defer writer.Close()
+		report := make(chan struct{})
+		reporting := make(chan struct{})
+		trace := &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) {
+				close(reporting)
+				<-report
+			},
+		}
+		request, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace),
+			http.MethodPost, "https://"+altFailureApiHost+"/early", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.ContentLength = 4
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			response.Body.Close()
+		}()
+		<-reporting
+		synctest.Wait()
+		select {
+		case <-closed:
+			t.Error("the response closed with its upload still running")
+		default:
+		}
+		close(report)
+		<-closed
+		waitAltMemorySlot(t, client)
+	})
+}

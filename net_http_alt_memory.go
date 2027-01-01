@@ -397,6 +397,7 @@ func (self *altQuicBoundedTransport) roundTripBody(
 	}
 	upload := &altQuicLimitBody{altQuicUploadBody: body, request: request, remaining: limit}
 	sendRequest.Body = upload
+	sendRequest, uploadSent := self.joinableUpload(ctx, sendRequest, entry, upload)
 	deadline, hasDeadline := ctx.Deadline()
 	response, err := entry.client.RoundTrip(sendRequest)
 	if err == nil && upload.failed() != nil {
@@ -405,10 +406,14 @@ func (self *altQuicBoundedTransport) roundTripBody(
 		err = upload.failed()
 	}
 	if err != nil {
-		// no read of the caller's body may outlast the failed attempt: the
-		// next carrier reads it again
-		uploadErr := upload.stop()
+		// what failed before the connection closed is the upload's own
+		uploadErr := upload.failed()
 		entry.conn.CloseWithError(0, "alt request failed")
+		// no upload may outlast the attempt
+		uploadSent()
+		if uploadErr == nil {
+			uploadErr = upload.failed()
+		}
 		self.releaseConnection(entry)
 		if ctx.Err() != nil {
 			err = ctx.Err()
@@ -424,14 +429,67 @@ func (self *altQuicBoundedTransport) roundTripBody(
 	responseBody.finish = func() {
 		self.dropStalledConnection(ctx, deadline, hasDeadline, entry)
 		cancel()
-		// ends an upload the server answered before reading
-		body.Close()
+		// ends an upload the server answered before reading, and waits
+		// for it: the next request must not run beside it
+		uploadSent()
 		self.releaseConnection(entry)
 		<-self.slot
 	}
 	response.Body = responseBody
 	responseBody.watch(ctx, entry.conn)
 	return response, nil
+}
+
+// RoundTrip sends a request body on a goroutine of its own and does not wait
+// for it. Returns the request with that goroutine's report attached to its
+// trace, and a wait for it that first closes the body, which ends a pending
+// read. An upload that still does not end takes the connection with it. The
+// caller's own trace hooks run first, so the caller has its report when the
+// wait returns.
+func (self *altQuicBoundedTransport) joinableUpload(
+	ctx context.Context,
+	request *http.Request,
+	entry *altQuicConnection,
+	upload *altQuicLimitBody,
+) (*http.Request, func()) {
+	// quic-go starts the goroutine exactly when it reports the headers
+	// written, and the goroutine ends by reporting the request written
+	var started atomic.Bool
+	sent := make(chan struct{})
+	var sentOnce sync.Once
+	var trace httptrace.ClientTrace
+	if callerTrace := httptrace.ContextClientTrace(ctx); callerTrace != nil {
+		trace = *callerTrace
+	}
+	wroteHeaders := trace.WroteHeaders
+	trace.WroteHeaders = func() {
+		started.Store(true)
+		if wroteHeaders != nil {
+			wroteHeaders()
+		}
+	}
+	wroteRequest := trace.WroteRequest
+	trace.WroteRequest = func(info httptrace.WroteRequestInfo) {
+		defer sentOnce.Do(func() { close(sent) })
+		if wroteRequest != nil {
+			wroteRequest(info)
+		}
+	}
+	traced := request.WithContext(httptrace.WithClientTrace(untracedContext(ctx), &trace))
+	wait := func() {
+		upload.stop()
+		if !started.Load() {
+			return
+		}
+		select {
+		case <-sent:
+			return
+		case <-time.After(altUploadDrainTimeout):
+		}
+		entry.conn.CloseWithError(0, "alt upload did not end")
+		<-sent
+	}
+	return traced, wait
 }
 
 // Closes the connection of a response that reached its deadline: what stalled
@@ -507,6 +565,12 @@ func (self *altQuicUploadBody) Close() error {
 	return self.err
 }
 
+// how long a finished request waits for its upload before its connection is
+// closed
+const altUploadDrainTimeout = 2 * time.Second
+
+var errAltUploadStopped = errors.New("alt upload stopped")
+
 // Reads at most the admitted body. A body longer than its declared length, or
 // than altMaxUploadBytes when it declares none, fails instead of being sent, as
 // does one that adds trailers as it is read. The first such failure, or the
@@ -518,6 +582,8 @@ type altQuicLimitBody struct {
 
 	readLock sync.Mutex
 	stopped  bool
+	stopping atomic.Bool
+	complete bool
 	// set by a read, and loaded without waiting for the one in progress
 	failure atomic.Pointer[error]
 }
@@ -525,13 +591,22 @@ type altQuicLimitBody struct {
 func (self *altQuicLimitBody) Read(b []byte) (int, error) {
 	self.readLock.Lock()
 	defer self.readLock.Unlock()
-	if self.stopped || self.ReadCloser == nil {
+	// an end of file here would send the request as if the body were whole,
+	// which one of unknown length cannot be told apart from
+	if self.complete || self.ReadCloser == nil {
 		return 0, io.EOF
+	}
+	if self.stopped {
+		return 0, errAltUploadStopped
 	}
 	if int64(len(b)) > self.remaining+1 {
 		b = b[:self.remaining+1]
 	}
 	n, err := self.ReadCloser.Read(b)
+	if self.stopping.Load() && err != nil {
+		// the close that stopped the upload ended this read
+		return 0, errAltUploadStopped
+	}
 	if int64(n) > self.remaining {
 		n = int(self.remaining)
 		err = errAltRequestMemory
@@ -542,6 +617,9 @@ func (self *altQuicLimitBody) Read(b []byte) (int, error) {
 		err = io.ErrUnexpectedEOF
 	case err == io.EOF && 0 < len(self.request.Trailer):
 		err = &AltQuicUnsupportedRequestError{Feature: "request trailers"}
+	}
+	if err == io.EOF {
+		self.complete = true
 	}
 	if err != nil && err != io.EOF {
 		self.failure.CompareAndSwap(nil, &err)
@@ -554,6 +632,7 @@ func (self *altQuicLimitBody) Read(b []byte) (int, error) {
 func (self *altQuicLimitBody) stop() error {
 	// what failed before the close is the upload's own
 	failure := self.failed()
+	self.stopping.Store(true)
 	self.Close()
 	self.readLock.Lock()
 	defer self.readLock.Unlock()
