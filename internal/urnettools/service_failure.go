@@ -26,8 +26,9 @@ type serviceState struct {
 // serviceFailure is the reason and one next step.
 type serviceFailure struct{ What, Next string }
 
-// systemctl follows the LSB exit codes: 4 is "insufficient privilege".
-const systemctlExitNoPermission = 4
+// systemctl exits 4 for "access denied", and also for a few refused jobs such
+// as a start during shutdown.
+const systemctlExitRefused = 4
 
 func parseServiceState(show string) serviceState {
 	var st serviceState
@@ -79,8 +80,9 @@ func explainServiceState(st serviceState, unit, binary string, binaryMissing boo
 		f.What = "The provider failed too many times in a row, so systemd stopped starting it (start-limit-hit)."
 		f.Next = "clear the limit with `" + reset + "`, then run `urnet-tools start`."
 	case "oom-kill":
-		f.What = "The system ran out of memory and stopped the provider (oom-kill)."
-		f.Next = "check free memory with `free -h`."
+		// also reported for a MemoryMax limit, with free memory on the host
+		f.What = "The provider ran out of memory and was stopped (oom-kill)."
+		f.Next = "check free memory with `free -h`, and any MemoryMax limit on the service."
 	case "signal", "core-dump":
 		f.What = signalWords(st.ExitStatus)
 	case "timeout":
@@ -204,12 +206,22 @@ func printServiceFailure(p Provider) {
 	}
 }
 
+// printFailureAfterUpdate is printServiceFailure under a failed update. The
+// update may have failed for another reason (a download, a checksum), so the
+// service's reason gets its own heading.
+func printFailureAfterUpdate(p Provider) {
+	if f, ok := serviceFailureOf(p); ok {
+		fmt.Println("the provider service is also failing:")
+		f.print()
+	}
+}
+
 // printControlFailure is printServiceFailure after start or restart, which may
 // also have been refused before the service was touched.
 func printControlFailure(p Provider, err error) {
 	var exit *exec.ExitError
-	if runtime.GOOS == "linux" && errors.As(err, &exit) && exit.ExitCode() == systemctlExitNoPermission {
-		serviceFailure{"You don't have permission to control this service.", "run the same command with sudo."}.print()
+	if runtime.GOOS == "linux" && errors.As(err, &exit) && exit.ExitCode() == systemctlExitRefused {
+		serviceFailure{"systemctl refused the request (exit code 4).", "if the systemctl message above says access is denied, run the same command with sudo."}.print()
 		return
 	}
 	printServiceFailure(p)

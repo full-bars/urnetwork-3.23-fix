@@ -22,7 +22,8 @@ func TestExplainServiceState(t *testing.T) {
 	}{
 		{"exec", failed("exit-code", 203), false, "can't run on this machine (203/EXEC)", "missing", "installer"},
 		{"file missing", failed("exit-code", 203), true, "file is missing: /x/urnetwork", "", "installer"},
-		{"oom", failed("oom-kill", 9), false, "ran out of memory", "", "free -h"},
+		// a MemoryMax limit gives oom-kill too, with free memory on the host
+		{"oom", failed("oom-kill", 9), false, "The provider ran out of memory", "system", "free -h`, and any MemoryMax limit"},
 		// a SIGKILL is not proof of memory pressure
 		{"sigkill", failed("signal", 9), false, "SIGKILL", "memory", "JOURNAL"},
 		{"segfault", failed("core-dump", 11), false, "crashed (signal 11, SIGSEGV)", "", "JOURNAL"},

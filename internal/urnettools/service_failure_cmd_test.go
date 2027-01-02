@@ -79,8 +79,10 @@ func TestRestartSaysWhyWhenSystemctlSucceedsButTheServiceFailed(t *testing.T) {
 func TestStartSaysPermissionFromSystemctlExitCode(t *testing.T) {
 	fakeProviderService(t, showHealthy, "4")
 	out := captureStdout(t, func() { _ = cmdStart(nil, true, false) })
-	if !strings.Contains(out, "permission") || !strings.Contains(out, "sudo") {
-		t.Fatalf("no permission message:\n%s", out)
+	want := "why: systemctl refused the request (exit code 4).\n" +
+		"next: if the systemctl message above says access is denied, run the same command with sudo.\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("exit code 4 message:\n%s", out)
 	}
 }
 
@@ -115,7 +117,21 @@ func TestUpdateSaysWhyTheServiceFailed(t *testing.T) {
 	if err == nil {
 		t.Fatalf("update should fail:\n%s", out)
 	}
-	if !strings.Contains(out, execWords) {
-		t.Fatalf("update gave no reason (err %v):\n%s", err, out)
+	if !strings.Contains(out, "the provider service is also failing:\nwhy: ") || !strings.Contains(out, execWords) {
+		t.Fatalf("update gave no separate reason (err %v):\n%s", err, out)
+	}
+}
+
+func TestFailedUpdateOfAHealthyServiceAddsNothing(t *testing.T) {
+	fakeProviderService(t, showHealthy, "0")
+	var err error
+	out := captureStdout(t, func() {
+		err = cmdUpdate([]string{"--tag", "v9999.1.1-1", "--digest", strings.Repeat("0", 64), "--url", "http://127.0.0.1:1/x"}, true, false)
+	})
+	if err == nil {
+		t.Fatalf("update should fail:\n%s", out)
+	}
+	if strings.Contains(out, "also failing") || strings.Contains(out, "why: ") {
+		t.Fatalf("a healthy service got a failure message:\n%s", out)
 	}
 }

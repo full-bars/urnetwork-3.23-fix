@@ -191,12 +191,14 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 
 ## When the service fails
 
-On Linux with systemd, `start`, `restart`, `update` and `status` add two lines when the provider service is failing. `top` puts the same two lines in its events panel.
+On Linux with systemd, `start`, `restart` and `status` add two lines when systemd reports that the provider service is failing. `update` adds them only when the update fails, under the line `the provider service is also failing:`, because the update may have failed for another reason. `top` puts the same two lines in its events panel when the provider does not answer. `status` with `--json`, `--json-summary`, `--brief` or `--live` does not add them.
 
 ```
 why: The provider file can't run on this machine (203/EXEC).
 next: run the installer again to download a fresh copy.
 ```
+
+Each command checks the service once and does not wait. A provider that dies after the command returns is not reported by that command. Run `urnet-tools status` later to check. It also checks once, so it shows no failure if the provider happens to be running at that moment.
 
 The reason comes from what `systemctl show` reports and from the exit code of `systemctl`. The provider log is not read. A result with no plain wording is shown as systemd reports it, with the command that reads the log. OpenRC, FreeBSD, OpenBSD, macOS and Windows show the same output as before.
 

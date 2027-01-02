@@ -4,7 +4,7 @@
 
 ### Service errors
 
-- **A failed service says why.** On Linux with systemd, `urnet-tools start`, `restart`, `update` and `status` now add a plain reason and one next step when the provider service fails, for example when the provider file can't run or the system ran out of memory. The same two lines appear in the events panel of `top`. Other systems show the same output as before.
+- **A failed service says why.** On Linux with systemd, `urnet-tools start`, `restart` and `status` now add a plain reason and one next step when systemd reports that the provider service is failing, for example when the provider file can't run or the provider ran out of memory. `update` adds them when an update fails and the service is failing too. These commands check once and do not wait, so a provider that dies after the command returns is not reported by that command. The same two lines appear in the events panel of `top`. Other systems show the same output as before.
 
 ### Extender
 
