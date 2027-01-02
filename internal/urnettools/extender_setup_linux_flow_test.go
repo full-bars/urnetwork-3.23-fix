@@ -18,6 +18,7 @@ type flowHost struct {
 	tcpOnProbe   string // set as tcp when the probe runs
 	udp443       string
 	udp4053      string
+	udp53        string
 	exe          map[int]string
 	probeOutput  string
 	ufwStatus    string
@@ -40,6 +41,9 @@ func (h *flowHost) exec(name string, args ...string) ([]byte, error) {
 		}
 		if h.udp4053 != "" {
 			out += "UNCONN 0 0 *:4053 *:* " + h.udp4053 + "\n"
+		}
+		if h.udp53 != "" {
+			out += "UNCONN 0 0 127.0.0.53%lo:53 *:* " + h.udp53 + "\n"
 		}
 		return []byte(out), nil
 	case "sudo":
@@ -378,5 +382,48 @@ func TestExtenderSetupFindsToolsInSbin(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// --udp53 asks for a fourth port, so the result has to say who holds it and
+// that its firewall rule is left to the operator.
+func TestExtenderSetupUDP53Result(t *testing.T) {
+	flowProvider(t)
+	const note = "Setup adds no firewall rule for udp 53"
+	for _, tc := range []struct {
+		name, holder string
+		udp53        bool
+		want         []string
+	}{
+		{"free", "", true, []string{"udp 53    free, your provider has not opened it yet", note}},
+		{"local resolver", `users:(("systemd-resolve",pid=88,fd=4))`, true, []string{"udp 53    NOT working, used by systemd-resolve (PID 88)", "Next: move systemd-resolve (PID 88) off udp 53", note}},
+		{"own provider", flowOurs, true, []string{"udp 53    working, in use by your provider", note}},
+		{"not asked for", `users:(("systemd-resolve",pid=88,fd=4))`, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h := &flowHost{live: "53", ufwStatus: flowUfwOpen, udp53: tc.holder, exe: map[int]string{200: "/opt/ur/urnetwork", 88: "/usr/lib/systemd/systemd-resolved"}}
+			opts := h.options(&out)
+			opts.UDP53 = tc.udp53
+			cfg := opts.PlatformCfg.(*SystemPlatformConfigurer)
+			read := cfg.ReadFile
+			cfg.ReadFile = func(path string) ([]byte, error) {
+				if path == extenderSysctlDropin {
+					return []byte("net.ipv4.ip_unprivileged_port_start=53\n"), nil
+				}
+				return read(path)
+			}
+			if err := RunExtenderSetup(opts); err != nil {
+				t.Fatalf("err=%v output:\n%s", err, out.String())
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("missing %q:\n%s", want, out.String())
+				}
+			}
+			if !tc.udp53 && strings.Contains(out.String(), "udp 53") {
+				t.Fatalf("udp 53 shown without --udp53:\n%s", out.String())
+			}
+		})
 	}
 }

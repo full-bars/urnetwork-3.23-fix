@@ -488,14 +488,19 @@ func finishLinuxSetup(r linuxSetupRun, plan linuxSetupPlan) error {
 		return fmt.Errorf("setup was applied, but the ports cannot be checked: %w", err)
 	}
 
+	type portRow struct {
+		name   string
+		holder PortHolder
+	}
+	rows := []portRow{{"tcp 443", ports.TCP443}, {"udp 443", ports.UDP443}, {"udp 4053", ports.UDP4053}}
+	if r.opts.UDP53 {
+		rows = append(rows, portRow{"udp 53", ports.UDP53})
+	}
 	fmt.Fprintln(out, "Result:")
 	var blocked []string // programs to stop, by port
 	var tcpFailure error
 	waiting := false
-	for _, port := range []struct {
-		name   string
-		holder PortHolder
-	}{{"tcp 443", ports.TCP443}, {"udp 443", ports.UDP443}, {"udp 4053", ports.UDP4053}} {
+	for _, port := range rows {
 		holder := port.holder
 		state := ""
 		var warnings strings.Builder
@@ -513,7 +518,12 @@ func finishLinuxSetup(r linuxSetupRun, plan linuxSetupPlan) error {
 		case holder.Held:
 			name := holderName(holder)
 			state = fmt.Sprintf("NOT working, used by %s", name)
-			blocked = append(blocked, fmt.Sprintf("stop %s or move it off %s", name, port.name))
+			if port.name == "udp 53" {
+				// often the local resolver, which must keep running
+				blocked = append(blocked, fmt.Sprintf("move %s off udp 53", name))
+			} else {
+				blocked = append(blocked, fmt.Sprintf("stop %s or move it off %s", name, port.name))
+			}
 			if port.name == "tcp 443" {
 				tcpFailure = fmt.Errorf("port TCP 443 is held by %s; stop or reconfigure it, then run setup again", name)
 			}
@@ -541,6 +551,10 @@ func finishLinuxSetup(r linuxSetupRun, plan linuxSetupPlan) error {
 		fmt.Fprintf(out, "  firewall  %s allows the extender ports\n", status.Kind)
 	default:
 		fmt.Fprintln(out, "  firewall  none found. If you use one, allow tcp 443, udp 443 and udp 4053")
+	}
+
+	if r.opts.UDP53 {
+		fmt.Fprintln(out, "  Setup adds no firewall rule for udp 53. If you use a firewall, allow it yourself.")
 	}
 
 	capabilityAdded := plan.route == "capability" && len(plan.needPlatform) > 0

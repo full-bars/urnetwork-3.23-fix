@@ -32,6 +32,7 @@ type ExtenderPorts struct {
 	TCP443  PortHolder `json:"tcp_443"`
 	UDP443  PortHolder `json:"udp_443"`
 	UDP4053 PortHolder `json:"udp_4053"`
+	UDP53   PortHolder `json:"udp_53"` // read on Linux only, for --udp53
 }
 
 // AnyUDPHeld returns true if either UDP 443 or UDP 4053 is held.
@@ -99,6 +100,7 @@ func (c *PortChecker) CheckPorts() (ExtenderPorts, error) {
 		TCP443:  PortHolder{Port: ExtenderPortTCP443, Proto: "tcp"},
 		UDP443:  PortHolder{Port: ExtenderPortUDP443, Proto: "udp"},
 		UDP4053: PortHolder{Port: ExtenderPortUDP4053, Proto: "udp"},
+		UDP53:   PortHolder{Port: 53, Proto: "udp"},
 	}
 
 	var err error
@@ -153,6 +155,13 @@ func (c *PortChecker) checkLinux(ports *ExtenderPorts) error {
 				if match := ssUserRegex.FindStringSubmatch(line); len(match) > 2 {
 					ports.UDP4053.Process = match[1]
 					ports.UDP4053.PID, _ = strconv.Atoi(match[2])
+				}
+			}
+			if !ports.UDP53.Held && parseSSLineForPort(line, 53) {
+				ports.UDP53.Held = true
+				if match := ssUserRegex.FindStringSubmatch(line); len(match) > 2 {
+					ports.UDP53.Process = match[1]
+					ports.UDP53.PID, _ = strconv.Atoi(match[2])
 				}
 			}
 		}
