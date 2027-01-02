@@ -1361,6 +1361,16 @@ section "T. Bare update (fetchLatestRelease leg)"
 # stamp. 30.9's tool reads buildinfo, which -trimpath strips, so it reported
 # "restart did not take effect" on every successful update (fixed in 31.0).
 OLD_STABLE_VERSION="v3.23.0-fix.31.2"
+# A HotSwap leaves the retiring parent alive for up to HotSwapDrainTimeout
+# (30s). Published tools older than this one can list both processes
+# ("2 providers found") or signal the parent, which ignores it. They cannot be
+# changed, so wait as an operator would before running one of them. The gated
+# re-pin below does not wait: this release's tool has to handle the drain.
+t_wait_drain() {
+  local end=$(( $(date +%s) + 60 ))
+  while [ "$(pgrep -u urnet -f 'urnetwork provide' | wc -l)" -gt 1 ] && [ "$(date +%s)" -lt "$end" ]; do sleep 3; done
+  [ "$(pgrep -u urnet -f 'urnetwork provide' | wc -l)" -le 1 ] || bad "T: hotswap parent drain did not finish within 60s before $1"
+}
 run_check "T: install known-older stable $OLD_STABLE_VERSION" timeout 300 urnet-tools update --tag "$OLD_STABLE_VERSION" -f 2>&1
 BIN_VER_OLD=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
 echo "  binary after install of known-older stable: $BIN_VER_OLD" | tee -a "$REPORT"
@@ -1377,6 +1387,7 @@ else
   ok "T: bare update runs from a real stable, not a pre-release (downgrade guard satisfied by construction)"
 fi
 
+t_wait_drain "the bare update"
 run_check "T: bare update (fetchLatestRelease leg)" timeout 300 urnet-tools update -f 2>&1
 BIN_VER_LATEST=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
 echo "  binary after bare update: $BIN_VER_LATEST" | tee -a "$REPORT"
@@ -1405,6 +1416,7 @@ echo "  tool version before re-pin refresh: $T_OLD_TOOL_VER" | tee -a "$REPORT"
 if echo "$T_OLD_TOOL_VER" | grep -qF "$EXPECTED_BASE"; then
   skip "T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below"
 else
+  t_wait_drain "the old-tool re-pin"
   T_OLD_RPIN_OUT=$(timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); T_OLD_RPIN_RC=$?
   # Always keep the tail of the output so a failure can be read from the report.
   echo "$T_OLD_RPIN_OUT" | tail -8 | sed 's/^/    | /' | tee -a "$REPORT"
@@ -1506,6 +1518,22 @@ hotswap_systemd() {
   done
   if ! [[ "$new" =~ ^[1-9][0-9]*$ ]] || [ "$new" = "$old" ]; then t1bad "H2: RAMLOGS=$mode handoff timed out"; return; fi
   ok "H2: RAMLOGS=$mode MainPID changed $old -> $new"
+  # One unit has two processes until the drain ends. The tool must list only
+  # the successor, or an update signals the parent and never lands.
+  local listed=''
+  end=$(( $(date +%s) + 15 ))
+  while kill -0 "$old" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do
+    listed=$(urnet-tools providers 2>/dev/null | awk '$3 == "urnetwork.service" { print $1 }' | paste -sd' ' -)
+    [ "$listed" = "$new" ] && break
+    sleep 1
+  done
+  if [ "$listed" = "$new" ]; then
+    ok "H2: RAMLOGS=$mode tool lists only the successor during the drain"
+  elif [ -z "$listed" ]; then
+    skip "H2: RAMLOGS=$mode old PID exited before the tool could be checked"
+  else
+    t1bad "H2: RAMLOGS=$mode tool listed PID(s) '$listed' during the drain, want $new"
+  fi
   end=$(( $(date +%s) + 420 ))
   while kill -0 "$old" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do
     state=$(runuser -u urnet -- env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" systemctl --user show -p ActiveState --value urnetwork.service)

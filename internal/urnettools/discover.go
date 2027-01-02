@@ -210,7 +210,11 @@ func Discover() []Provider {
 //     must keep the unit name for logs/stop routing)
 //  2. exact known provider binary
 //  3. control socket reachable (only a real provider listens there)
-//  4. first row wins on a tie (stable)
+//  4. on a tie, the process that owns the control socket. A HotSwap handoff
+//     leaves the retiring parent alive beside its successor until the drain
+//     ends, both on one unit; only the owner is serving and listens for
+//     SIGUSR2
+//  5. otherwise the first row wins (stable)
 //
 // STOPPED rows are never collapsed: a stopped unit alongside a running
 // manual process legitimately shares the state dir and both must stay
@@ -227,7 +231,8 @@ func dedupRunningProviders(providers []Provider) []Provider {
 		k := key{p.User, p.StateDir}
 		if j, ok := byKey[k]; ok {
 			// A better-evidenced challenger replaces the survivor.
-			if runningProviderRank(out[j]) < runningProviderRank(p) {
+			kept, challenger := runningProviderRank(out[j]), runningProviderRank(p)
+			if kept < challenger || kept == challenger && ownsControlSocket(p) {
 				out[j] = p
 			}
 			continue

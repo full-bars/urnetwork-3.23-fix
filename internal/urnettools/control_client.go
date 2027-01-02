@@ -679,6 +679,22 @@ func controlSocketReachable(p Provider) bool {
 	return true
 }
 
+// ownsControlSocket reports whether the kernel names p's process as the owner
+// of the listener in its state dir. It sends nothing on the connection. It is
+// false when nothing listens and where peer credentials are unavailable.
+func ownsControlSocket(p Provider) bool {
+	if p.StateDir == "" || p.PID <= 0 {
+		return false
+	}
+	conn, err := net.DialTimeout("unix", filepath.Join(p.StateDir, "provider.sock"), 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	pid, err := socketPeerPID(conn)
+	return err == nil && pid == p.PID
+}
+
 // pendingOverridesLockWait bounds how long a queue update waits for the lock.
 // The critical section is a small JSON read-modify-write, so a wait this long
 // means the holder is stuck or hostile. The lock lives in a directory the
