@@ -221,3 +221,34 @@ func TestExtenderSetupPlanningRefusalAsksNothing(t *testing.T) {
 		t.Fatalf("err=%v mutations=%v output:\n%s", err, h.mutations, out.String())
 	}
 }
+
+// A command printed for a later hand run must not carry an approval the caller
+// never gave: run at a terminal it has to show the changes and ask.
+func TestExtenderSetupPrintedSudoCommandAddsNoApproval(t *testing.T) {
+	flowProvider(t)
+	oldTTY := stdinIsInteractiveOverride
+	stdinIsInteractiveOverride = func() bool { return false }
+	t.Cleanup(func() { stdinIsInteractiveOverride = oldTTY })
+	for _, tc := range []struct {
+		name    string
+		argv    []string
+		wantYes bool
+	}{
+		{"no approval given", []string{"extender", "setup"}, false},
+		{"caller passed --yes", []string{"extender", "setup", "--yes"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h := &flowHost{live: "1024"}
+			opts := h.options(&out)
+			opts.IsRoot = func() bool { return false }
+			opts.LookPath = func(string) (string, error) { return "/usr/bin/sudo", nil }
+			opts.Argv = tc.argv
+			opts.Yes = tc.wantYes
+			err := RunExtenderSetup(opts)
+			if err == nil || !strings.Contains(err.Error(), "sudo ") || strings.Contains(err.Error(), "--yes") != tc.wantYes || len(h.mutations) != 0 {
+				t.Fatalf("err=%v mutations=%v", err, h.mutations)
+			}
+		})
+	}
+}

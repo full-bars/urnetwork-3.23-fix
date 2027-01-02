@@ -341,12 +341,8 @@ func elevateLinuxSetup(r linuxSetupRun) error {
 	interactive := !opts.NonInteractive && stdinIsInteractive()
 	_, sudoErr := r.lookPath("sudo")
 	if !interactive || sudoErr != nil {
-		manual := args
-		if !interactive {
-			// without a terminal the command below must not stop to ask
-			manual = withYes(args, opts.UDP53)
-		}
-		opts.Argv = manual
+		// no approval is added: a hand run shows the changes and asks
+		opts.Argv = args
 		return fmt.Errorf("nothing was changed: extender setup requires root privileges; run: %s", formatSetupSudoCommand(opts, identity))
 	}
 	if !opts.Yes {
