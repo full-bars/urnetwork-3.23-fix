@@ -46,10 +46,10 @@ func DefaultFirewallManager(platform string) *FirewallManager {
 	return &FirewallManager{
 		Platform: platform,
 		ExecCmd: func(name string, args ...string) ([]byte, error) {
-			cmd := exec.Command(name, args...)
+			cmd := exec.Command(toolPath(name), args...)
 			return cmd.CombinedOutput()
 		},
-		LookPath: exec.LookPath,
+		LookPath: lookPathSbin,
 	}
 }
 

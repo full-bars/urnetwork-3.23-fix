@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -322,5 +323,60 @@ func TestExtenderSetupUnreadableFirewalldElevates(t *testing.T) {
 				t.Fatalf("dry run args=%v output:\n%s", h.elevatedArgs, out.String())
 			}
 		})
+	}
+}
+
+// A normal user's PATH on Debian has no sbin directory. Setup must still find
+// ufw and getcap there, or it reports no firewall and keeps a leftover
+// capability.
+func TestExtenderSetupFindsToolsInSbin(t *testing.T) {
+	flowProvider(t)
+	oldTTY := stdinIsInteractiveOverride
+	stdinIsInteractiveOverride = func() bool { return true }
+	t.Cleanup(func() { stdinIsInteractiveOverride = oldTTY })
+	sbin := t.TempDir()
+	for name, script := range map[string]string{
+		"getcap": "#!/bin/sh\necho \"$1 cap_net_bind_service=ep\"\n",
+		"ufw":    "#!/bin/sh\necho 'ERROR: You need to be root to run this script'\nexit 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(sbin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDirs := toolSbinDirs
+	toolSbinDirs = []string{sbin}
+	t.Cleanup(func() { toolSbinDirs = oldDirs })
+	t.Setenv("PATH", t.TempDir())
+
+	fw := DefaultFirewallManager("linux")
+	if status := fw.Detect(); status.Kind != FirewallUFW {
+		t.Fatalf("firewall kind = %s, want ufw", status.Kind)
+	}
+
+	var out bytes.Buffer
+	h := &flowHost{live: "443"}
+	opts := h.options(&out)
+	cfg := NewSystemPlatformConfigurer("linux")
+	cfg.ReadDir = nil
+	cfg.ReadFile = func(path string) ([]byte, error) {
+		switch path {
+		case extenderSysctlDropin:
+			return []byte(extenderSysctlContent), nil
+		case "/proc/sys/net/ipv4/ip_unprivileged_port_start":
+			return []byte("443"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	opts.PlatformCfg = cfg
+	opts.FirewallMgr = fw
+	opts.DryRun = true
+	opts.IsRoot = func() bool { return false }
+	if err := RunExtenderSetup(opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"remove the old special permission on /opt/ur/urnetwork", "in the ufw firewall"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, out.String())
+		}
 	}
 }

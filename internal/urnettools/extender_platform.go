@@ -64,7 +64,7 @@ func NewSystemPlatformConfigurer(platform string) *SystemPlatformConfigurer {
 				defer cancel()
 				return exec.CommandContext(ctx, name, args...).CombinedOutput()
 			}
-			cmd := exec.Command(name, args...)
+			cmd := exec.Command(toolPath(name), args...)
 			return cmd.CombinedOutput()
 		},
 		ReadFile:      os.ReadFile,
