@@ -4,6 +4,8 @@
 
 ### Extender
 
+- **`urnet-tools extender setup` is easier.** On Linux there is no menu now. Setup shows what it will change, asks once (`Continue? [Y/n]`) and prints what works. It uses the sysctl setting, which lets other local users open ports 443 and above, and prints the undo command. It removes the file capability of an earlier setup in the same step. `--route=capability` and `--route=skip` still work. `-y` and `-f` ask nothing.
+- **Setup no longer fails on the port of your own provider.** A provider that took TCP 443 during setup is reported as working. Another program on a port is named, with what to do.
 - **UDP extender ports recover without a restart.** When UDP 443, UDP 4053 or UDP 53 fails to bind at start, the extender now retries the missing port every 3 minutes without interrupting carriers already serving, then refreshes status, port mapping and activation. A port refused for lack of permission logs once per state and reminds no more often than every 30 minutes.
 
 ### Updates

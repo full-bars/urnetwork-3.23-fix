@@ -213,7 +213,7 @@ func TestExtenderSetupSysctlRouteSelection(t *testing.T) {
 				if writtenFile != "/etc/sysctl.d/99-urnetwork-extender.conf" {
 					t.Fatalf("expected sysctl dropin write, got %q", writtenFile)
 				}
-				if !strings.Contains(out.String(), "Recovery command: sudo rm /etc/sysctl.d/99-urnetwork-extender.conf && sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1234") || strings.Contains(out.String(), "Recovery command: sudo rm /etc/sysctl.d/99-urnetwork-extender.conf && sudo sysctl --system") {
+				if !strings.Contains(out.String(), "To undo: sudo rm /etc/sysctl.d/99-urnetwork-extender.conf && sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1234") || strings.Contains(out.String(), "To undo: sudo rm /etc/sysctl.d/99-urnetwork-extender.conf && sudo sysctl --system") {
 					t.Fatalf("output missing recovery undo command: %s", out.String())
 				}
 			case "capability":
@@ -274,7 +274,7 @@ func TestExtenderSetupSysctlTTYRequired(t *testing.T) {
 		IsRoot:     func() bool { return true },
 	}
 
-	// Non-interactive run without preselected route must refuse cleanly
+	// Without a terminal and without --yes nothing is changed
 	err := RunExtenderSetup(ExtenderSetupOptions{
 		Platform:       "linux",
 		NonInteractive: true,
@@ -288,9 +288,9 @@ func TestExtenderSetupSysctlTTYRequired(t *testing.T) {
 		},
 	})
 	if err == nil {
-		t.Fatal("expected error for non-interactive run without route")
+		t.Fatal("expected error for a non-interactive run without --yes")
 	}
-	if !strings.Contains(err.Error(), "interactive TTY") && !strings.Contains(err.Error(), "unattended") {
+	if !strings.Contains(err.Error(), "--yes") || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("unexpected error message: %v", err)
 	}
 }
@@ -320,7 +320,9 @@ func TestExtenderSetupSysctlConsentRequired(t *testing.T) {
 		IsRoot:     func() bool { return true },
 	}
 
-	// User declines in route prompt
+	// declining the one question changes nothing
+	wrote := false
+	cfg.WriteFile = func(string, []byte, os.FileMode) error { wrote = true; return nil }
 	err := RunExtenderSetup(ExtenderSetupOptions{
 		Platform:    "linux",
 		IsRoot:      func() bool { return true },
@@ -331,15 +333,10 @@ func TestExtenderSetupSysctlConsentRequired(t *testing.T) {
 			LookPath: func(string) (string, error) { return "", os.ErrNotExist },
 			ExecCmd:  func(string, ...string) ([]byte, error) { return nil, nil },
 		},
-		SelectRouteFunc: func() (string, error) {
-			return "", fmt.Errorf("user declined")
-		},
+		ConfirmFunc: func() (bool, error) { return false, nil },
 	})
-	if err == nil {
-		t.Fatal("expected error when user declines route selection")
-	}
-	if !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("expected cancellation error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") || wrote {
+		t.Fatalf("expected cancellation with no write, got wrote=%v err=%v", wrote, err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -72,6 +73,8 @@ func (p ExtenderPorts) UDPWarnings() []string {
 
 // PortChecker abstracts port queries across platforms and testing harnesses.
 type PortChecker struct {
+	// ExePath reads the program path of a process. Nil skips that check.
+	ExePath  func(pid int) (string, error)
 	Platform string
 	ExecCmd  func(name string, args ...string) ([]byte, error)
 }
@@ -79,6 +82,9 @@ type PortChecker struct {
 // DefaultPortChecker returns a PortChecker configured for the current system.
 func DefaultPortChecker(platform string) *PortChecker {
 	return &PortChecker{
+		ExePath: func(pid int) (string, error) {
+			return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		},
 		Platform: platform,
 		ExecCmd: func(name string, args ...string) ([]byte, error) {
 			cmd := exec.Command(name, args...)

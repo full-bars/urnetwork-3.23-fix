@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -40,59 +41,73 @@ func TestExtenderRouteExistingCapabilityAndSkip(t *testing.T) {
 	}
 }
 
-func TestExtenderCapabilityRemovalConsentAndOtherCapabilities(t *testing.T) {
+func TestExtenderCapabilityRemovalIsPartOfTheOneStep(t *testing.T) {
+	old := setupDiscoverFn
+	setupDiscoverFn = func() []Provider { return []Provider{{Binary: "/provider", User: "provider", Running: true}} }
+	defer func() { setupDiscoverFn = old }()
 	for _, tc := range []struct {
-		name, caps                                 string
-		tty, consent, nonInteractive, unprivileged bool
-		wantRemoved                                bool
+		name, caps   string
+		yes, consent bool
+		wantRemoved  bool
+		wantOutput   string
 	}{
-		{"no tty even with yes", "/provider cap_net_bind_service=ep", false, true, false, false, false},
-		{"noninteractive even with tty", "/provider cap_net_bind_service=ep", true, true, true, false, false},
-		{"unprivileged even with consent", "/provider cap_net_bind_service=ep", true, true, false, true, false},
-		{"declined", "/provider cap_net_bind_service=ep", true, false, false, false, false},
-		{"explicit consent", "/provider cap_net_bind_service=ep", true, true, false, false, true},
-		{"other capability preserved", "/provider cap_net_bind_service,cap_net_admin=ep", true, true, false, false, false},
+		{"yes removes without asking", "/provider cap_net_bind_service=ep", true, false, true, "remove the old special permission on /provider"},
+		{"accepted", "/provider cap_net_bind_service=ep", false, true, true, "Nothing was restarted"},
+		{"declined", "/provider cap_net_bind_service=ep", false, false, false, "remove the old special permission"},
+		{"other capability preserved", "/provider cap_net_bind_service,cap_net_admin=ep", true, false, false, "other file capabilities too"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			removed, prompts := 0, 0
-			cfg := &SystemPlatformConfigurer{PlatformName: "linux", ExecCmd: func(name string, args ...string) ([]byte, error) {
+			removed, asked := 0, 0
+			execFake := func(name string, args ...string) ([]byte, error) {
 				switch name {
 				case "getcap":
 					return []byte(tc.caps), nil
 				case "setcap":
-					if len(args) != 2 || args[0] != "-r" || args[1] != "/provider" {
+					if !reflect.DeepEqual(args, []string{"-r", "/provider"}) {
 						t.Fatalf("unexpected removal %v", args)
 					}
 					removed++
-					return nil, nil
 				}
-				t.Fatalf("unexpected %s %v", name, args)
 				return nil, nil
+			}
+			// the port setting is already in place: only the leftover differs
+			cfg := &SystemPlatformConfigurer{PlatformName: "linux", ExecCmd: execFake, ReadFile: func(path string) ([]byte, error) {
+				if path == "/proc/sys/net/ipv4/ip_unprivileged_port_start" {
+					return []byte("443"), nil
+				}
+				if path == extenderSysctlDropin {
+					return []byte(extenderSysctlContent), nil
+				}
+				return nil, os.ErrNotExist
 			}}
-			err := offerExtenderCapabilityRemoval(&out, cfg, []Provider{{Binary: "/provider", User: "provider"}}, ExtenderSetupOptions{
-				InteractiveFunc: func() bool { return tc.tty }, NonInteractive: tc.nonInteractive,
-				IsRoot:                      func() bool { return !tc.unprivileged },
-				RemoveCapabilityConfirmFunc: func() (bool, error) { prompts++; return tc.consent, nil },
+			err := RunExtenderSetup(ExtenderSetupOptions{
+				Platform: "linux", Yes: tc.yes, IsRoot: func() bool { return true }, Stdout: &out, Stderr: &out,
+				ConfirmFunc: func() (bool, error) { asked++; return tc.consent, nil },
+				PlatformCfg: cfg, PortChecker: &PortChecker{Platform: "linux", ExecCmd: execFake},
+				FirewallMgr: &FirewallManager{Platform: "linux", LookPath: func(string) (string, error) { return "", os.ErrNotExist }, ExecCmd: execFake},
 			})
-			if err != nil || (removed == 1) != tc.wantRemoved {
-				t.Fatalf("err=%v removed=%d output=%s", err, removed, out.String())
+			if (removed == 1) != tc.wantRemoved {
+				t.Fatalf("removed=%d err=%v output=%s", removed, err, out.String())
 			}
-			if prompts != 0 && (!tc.tty || tc.nonInteractive || tc.unprivileged || strings.Contains(tc.caps, "cap_net_admin")) {
-				t.Fatalf("unexpected prompt: %d", prompts)
+			if tc.yes && asked != 0 || asked > 1 {
+				t.Fatalf("asked %d times", asked)
 			}
-			if tc.wantRemoved && !strings.Contains(out.String(), "restart the provider") {
-				t.Fatalf("missing restart guidance: %s", out.String())
+			if !strings.Contains(out.String(), tc.wantOutput) {
+				t.Fatalf("missing %q: %s", tc.wantOutput, out.String())
 			}
 		})
 	}
 }
 
 func TestExtenderCapabilityRemovalInspectionFailure(t *testing.T) {
-	var out bytes.Buffer
-	err := offerExtenderCapabilityRemoval(&out, &SystemPlatformConfigurer{ExecCmd: func(string, ...string) ([]byte, error) { return nil, errors.New("unavailable") }}, []Provider{{Binary: "/provider"}}, ExtenderSetupOptions{})
-	if err != nil || !strings.Contains(out.String(), "cannot inspect") {
-		t.Fatalf("err=%v out=%s", err, out.String())
+	plan := linuxSetupPlan{}
+	planCapabilityRemoval(linuxSetupRun{
+		cfg:     &SystemPlatformConfigurer{ExecCmd: func(string, ...string) ([]byte, error) { return nil, errors.New("unavailable") }},
+		targets: []Provider{{Binary: "/provider"}},
+	}, &plan)
+	if len(plan.removeCaps) != 0 || len(plan.notes) != 1 || !strings.Contains(plan.notes[0], "Could not read") {
+		t.Fatalf("plan=%+v", plan)
 	}
 }
 
@@ -122,7 +137,7 @@ func TestExtenderRouteSysctlWithExistingCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !wrote || !strings.Contains(out.String(), "sudo setcap -r /provider") {
-		t.Fatalf("expected sysctl write and capability warning; wrote=%v output=%s", wrote, out.String())
+	if !wrote || !strings.Contains(out.String(), "remove the old special permission on /provider") {
+		t.Fatalf("expected sysctl write and capability removal; wrote=%v output=%s", wrote, out.String())
 	}
 }

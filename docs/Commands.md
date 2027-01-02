@@ -13,7 +13,7 @@ The everyday `urnet-tools` and `urnetwork` commands. See [urnet-tools](urnet-too
 | `urnet-tools proxy trim [<count>\|off]` | You want to enforce a hard cap, shedding worst A-F reachability graded proxies first. `off` clears the cap |
 | `urnet-tools proxy traffic` | You want to see active clients, bandwidth, and **Max Age** per proxy |
 | `urnet-tools proxy health` | You need to see which proxies are `DEAD` vs `DEGRADED` vs `UP` |
-| `urnet-tools extender setup` | Checks TCP 443, binary bind capability and the host firewall, prints exact commands, and asks before changing anything. Only explicit `--yes` (`-y`) or `--force` approves non-interactive changes. |
+| `urnet-tools extender setup` | Prepares the host for the extender. On Linux it shows what will change, asks once and prints the result. `-y`, `--yes`, `-f` or `--force` asks nothing. `-n` or `--dry-run` only shows the plan. |
 | `urnet-tools logs [N]` (or `urlogs` on Linux) | You want the last log lines (250 by default) and then the live log, from RAM or from disk |
 | `urnet-tools optimize` | You just added many proxies and need higher OS and kernel network limits (socket buffers, open files, port range) |
 | `urnet-tools summary` | You want a single-pane fleet overview -- sources, health, URL cache status |

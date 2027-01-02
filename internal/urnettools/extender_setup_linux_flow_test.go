@@ -1,0 +1,223 @@
+package urnettools
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+// flowHost is a fake Linux host for the setup flow. The port holders are
+// empty until the bind probe runs, as when the provider's retry takes a port
+// in the middle of setup.
+type flowHost struct {
+	live         string
+	tcp          string // ss users:(...) of tcp 443
+	tcpOnProbe   string // set as tcp when the probe runs
+	udp443       string
+	udp4053      string
+	exe          map[int]string
+	probeOutput  string
+	ufwStatus    string
+	mutations    []string
+	elevatedArgs []string
+}
+
+func (h *flowHost) exec(name string, args ...string) ([]byte, error) {
+	switch name {
+	case "ss":
+		if args[0] == "-tlnp" {
+			if h.tcp == "" {
+				return nil, nil
+			}
+			return []byte("LISTEN 0 4096 *:443 *:* " + h.tcp + "\n"), nil
+		}
+		out := ""
+		if h.udp443 != "" {
+			out += "UNCONN 0 0 *:443 *:* " + h.udp443 + "\n"
+		}
+		if h.udp4053 != "" {
+			out += "UNCONN 0 0 *:4053 *:* " + h.udp4053 + "\n"
+		}
+		return []byte(out), nil
+	case "sudo":
+		if h.tcpOnProbe != "" {
+			h.tcp = h.tcpOnProbe
+		}
+		if h.probeOutput != "" {
+			return []byte(h.probeOutput), errors.New("exit 1")
+		}
+		return []byte("extender-bind-probe: proven\n"), nil
+	case "sysctl":
+		h.mutations = append(h.mutations, name)
+		h.live = "443"
+		return nil, nil
+	case "ufw":
+		if args[0] == "status" {
+			if h.ufwStatus == "" {
+				return []byte("ERROR: You need to be root"), errors.New("exit 1")
+			}
+			return []byte(h.ufwStatus), nil
+		}
+		h.mutations = append(h.mutations, "ufw "+args[1])
+	}
+	return nil, nil
+}
+
+func (h *flowHost) options(out *bytes.Buffer) ExtenderSetupOptions {
+	return ExtenderSetupOptions{
+		Platform: "linux", Stdout: out, Stderr: out,
+		IsRoot: func() bool { return true },
+		PortChecker: &PortChecker{Platform: "linux", ExecCmd: h.exec, ExePath: func(pid int) (string, error) {
+			if path, ok := h.exe[pid]; ok {
+				return path, nil
+			}
+			return "", os.ErrNotExist
+		}},
+		PlatformCfg: &SystemPlatformConfigurer{
+			PlatformName: "linux", ExecCmd: h.exec,
+			ReadFile: func(path string) ([]byte, error) {
+				if path == "/proc/sys/net/ipv4/ip_unprivileged_port_start" {
+					return []byte(h.live), nil
+				}
+				return nil, os.ErrNotExist
+			},
+			WriteFile:  func(string, []byte, os.FileMode) error { h.mutations = append(h.mutations, "write"); return nil },
+			LookupPath: func(string) (string, error) { return "/usr/bin/sudo", nil },
+		},
+		FirewallMgr: &FirewallManager{Platform: "linux", ExecCmd: h.exec, LookPath: func(name string) (string, error) {
+			if name == "ufw" {
+				return name, nil
+			}
+			return "", os.ErrNotExist
+		}},
+	}
+}
+
+func flowProvider(t *testing.T) {
+	t.Helper()
+	old := setupDiscoverFn
+	setupDiscoverFn = func() []Provider {
+		// the provider restarted since discovery, so the PID is stale
+		return []Provider{{Unit: "urnetwork.service", User: "provider", Binary: "/opt/ur/urnetwork", Running: true, PID: 100}}
+	}
+	t.Cleanup(func() { setupDiscoverFn = old })
+}
+
+const flowUfwOpen = "Status: active\n443/tcp ALLOW Anywhere\n443/udp ALLOW Anywhere\n4053/udp ALLOW Anywhere\n"
+
+const flowOurs = `users:(("urnetwork",pid=200,fd=9))`
+
+// A port this install's provider takes during setup is success, on every
+// carrier. Any other holder is named with what to do.
+func TestExtenderSetupPortTakenDuringSetup(t *testing.T) {
+	flowProvider(t)
+	for _, tc := range []struct {
+		name, holder, exe string
+		wantErr           bool
+		want              string
+	}{
+		{"own provider", flowOurs, "/opt/ur/urnetwork", false, "tcp 443   working, in use by your provider"},
+		{"own provider after an update", flowOurs, "/opt/ur/urnetwork (deleted)", false, "tcp 443   working, in use by your provider"},
+		{"another program", `users:(("caddy",pid=200,fd=9))`, "/usr/bin/caddy", true, "Next: stop caddy (PID 200) or move it off tcp 443"},
+		{"another install", flowOurs, "/home/other/urnetwork", true, "NOT working, used by urnetwork (PID 200)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h := &flowHost{
+				live: "1024", ufwStatus: flowUfwOpen, exe: map[int]string{200: tc.exe},
+				tcpOnProbe:  tc.holder,
+				probeOutput: "extender-bind-probe: failed: listen tcp :443: bind: address already in use",
+			}
+			opts := h.options(&out)
+			opts.Yes = true
+			err := RunExtenderSetup(opts)
+			if (err != nil) != tc.wantErr || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("err=%v output:\n%s", err, out.String())
+			}
+		})
+	}
+}
+
+func TestExtenderSetupUDPHolders(t *testing.T) {
+	flowProvider(t)
+	var out bytes.Buffer
+	h := &flowHost{
+		live: "1024", ufwStatus: flowUfwOpen,
+		udp443:  flowOurs,
+		udp4053: `users:(("dnsmasq",pid=88,fd=4))`,
+		exe:     map[int]string{200: "/opt/ur/urnetwork", 88: "/usr/sbin/dnsmasq"},
+	}
+	opts := h.options(&out)
+	opts.Yes = true
+	if err := RunExtenderSetup(opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"udp 443   working, in use by your provider", "udp 4053  NOT working, used by dnsmasq (PID 88)", "Next: stop dnsmasq (PID 88) or move it off udp 4053"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// A caller without root cannot read ufw, so it must not list guessed rules:
+// it elevates and leaves the one summary to the elevated run.
+func TestExtenderSetupUnprivilegedPrintsNoPlan(t *testing.T) {
+	flowProvider(t)
+	oldTTY := stdinIsInteractiveOverride
+	stdinIsInteractiveOverride = func() bool { return true }
+	t.Cleanup(func() { stdinIsInteractiveOverride = oldTTY })
+	var out bytes.Buffer
+	h := &flowHost{live: "1024"}
+	opts := h.options(&out)
+	opts.IsRoot = func() bool { return false }
+	opts.LookPath = func(string) (string, error) { return "/usr/bin/sudo", nil }
+	opts.ElevateFunc = func(args []string) error { h.elevatedArgs = args; return nil }
+	opts.Argv = []string{"extender", "setup"}
+	if err := RunExtenderSetup(opts); err != nil {
+		t.Fatal(err)
+	}
+	if h.elevatedArgs == nil || len(h.mutations) != 0 {
+		t.Fatalf("args=%v mutations=%v", h.elevatedArgs, h.mutations)
+	}
+	for _, text := range []string{"ufw", "Extender setup will", "[y/N]"} {
+		if strings.Contains(out.String(), text) {
+			t.Fatalf("parent printed %q:\n%s", text, out.String())
+		}
+	}
+}
+
+func TestExtenderSetupDefaultRouteDryRunChangesNothing(t *testing.T) {
+	flowProvider(t)
+	var out bytes.Buffer
+	h := &flowHost{live: "1024", ufwStatus: "Status: active\n"}
+	opts := h.options(&out)
+	opts.DryRun = true
+	if err := RunExtenderSetup(opts); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.mutations) != 0 {
+		t.Fatalf("mutations=%v", h.mutations)
+	}
+	for _, want := range []string{"port_start=443", "To undo:", "open tcp 443, udp 443, udp 4053 in the ufw firewall", "Commands it would run:"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// A route that cannot be planned stops setup before it asks anything.
+func TestExtenderSetupPlanningRefusalAsksNothing(t *testing.T) {
+	flowProvider(t)
+	var out bytes.Buffer
+	h := &flowHost{live: "1024", ufwStatus: "Status: active\n"}
+	opts := h.options(&out)
+	opts.Route = "capability"
+	opts.ConfirmFunc = func() (bool, error) { t.Fatal("asked before planning"); return false, nil }
+	opts.PlatformCfg.(*SystemPlatformConfigurer).Lstat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	err := RunExtenderSetup(opts)
+	if err == nil || !strings.Contains(err.Error(), "planning platform requirement") || len(h.mutations) != 0 {
+		t.Fatalf("err=%v mutations=%v output:\n%s", err, h.mutations, out.String())
+	}
+}

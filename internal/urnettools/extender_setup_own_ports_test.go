@@ -24,25 +24,26 @@ func TestExtenderSetupOwnUDPPortsAreNotWarned(t *testing.T) {
 			name:   "own provider by pid",
 			udp:    `users:(("urnetwork",pid=100,fd=7))`,
 			root:   true,
-			absent: []string{"UDP 443", "UDP 4053"},
+			want:   []string{"udp 443   working, in use by your provider", "udp 4053  working, in use by your provider"},
+			absent: []string{"NOT working"},
 		},
 		{
 			name: "another program",
 			udp:  `users:(("quic-server",pid=8910,fd=7))`,
 			root: true,
-			want: []string{"UDP 443 is held by quic-server (PID 8910)", "UDP 4053 is held by quic-server (PID 8910)"},
+			want: []string{"udp 443   NOT working, used by quic-server (PID 8910)", "stop quic-server (PID 8910) or move it off udp 4053"},
 		},
 		{
 			name:   "holder hidden from this user",
 			udp:    "",
-			want:   []string{"UDP 443 is held by a process this user cannot see"},
-			absent: []string{"carrier disabled"},
+			want:   []string{"udp 443   in use by a program this user cannot see"},
+			absent: []string{"NOT working"},
 		},
 		{
 			name: "root sees no name",
 			udp:  "",
 			root: true,
-			want: []string{"UDP 443 is held; extender will operate on TCP alone"},
+			want: []string{"udp 443   NOT working, used by another process"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,13 +65,13 @@ func TestExtenderSetupOwnUDPPortsAreNotWarned(t *testing.T) {
 				Stdout:      &stdout, Stderr: &stderr,
 			})
 			for _, s := range tc.want {
-				if !strings.Contains(stderr.String(), s) {
-					t.Errorf("stderr lacks %q:\n%s", s, stderr.String())
+				if !strings.Contains(stdout.String(), s) {
+					t.Errorf("output lacks %q:\n%s", s, stdout.String())
 				}
 			}
 			for _, s := range tc.absent {
-				if strings.Contains(stderr.String(), s) {
-					t.Errorf("stderr has %q:\n%s", s, stderr.String())
+				if strings.Contains(stdout.String(), s) {
+					t.Errorf("output has %q:\n%s", s, stdout.String())
 				}
 			}
 		})

@@ -113,7 +113,7 @@ func TestExtenderSetupUDP53PlanAndConsent(t *testing.T) {
 			if tc.wantWrite && content != "net.ipv4.ip_unprivileged_port_start=53\n" {
 				t.Fatalf("content=%q", content)
 			}
-			for _, text := range []string{"changes from 443 to 53", "Any local user can bind ports 53 to 1023", "Recovery command:", "ip_unprivileged_port_start=443"} {
+			for _, text := range []string{"changes from 443 to 53", "Any local user can bind ports 53 to 1023", "To undo:", "ip_unprivileged_port_start=443"} {
 				if !strings.Contains(out.String(), text) {
 					t.Errorf("missing %q in %s", text, out.String())
 				}

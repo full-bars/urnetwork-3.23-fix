@@ -182,17 +182,12 @@ To                         Action      From
 				t.Fatalf("err = %v, wantErr = %v (out=%q)", err, tc.wantErr, out.String())
 			}
 
-			printed := parsePrintedSetupCommands(out.String())
-			wantCommands := []string{
-				setupCommand{name: "setcap", args: []string{"cap_net_bind_service=+ep", bin}}.String(),
-				"ufw allow 443/udp",
-				"ufw allow 4053/udp",
+			text := out.String()
+			if strings.Count(text, "Extender setup will:") != 1 || strings.Count(text, "open udp 443, udp 4053 in the ufw firewall") != 1 {
+				t.Fatalf("want one summary:\n%s", text)
 			}
-			if !reflect.DeepEqual(printed, wantCommands) {
-				t.Fatalf("printed commands = %v, want %v\nfull output:\n%s", printed, wantCommands, out.String())
-			}
-			if !strings.Contains(out.String(), "tcp 443 (required") || !strings.Contains(out.String(), "udp 443 (optional") || !strings.Contains(out.String(), "udp 4053 (optional") {
-				t.Fatalf("output missing port explanation:\n%s", out.String())
+			if strings.Contains(text, "Commands") {
+				t.Fatalf("commands are for --dry-run only:\n%s", text)
 			}
 
 			if !tc.wantMutated {
@@ -203,34 +198,20 @@ To                         Action      From
 					t.Fatalf("expected error to mention --yes, got %v", err)
 				}
 			} else {
-				if !reflect.DeepEqual(mutating, printed) {
-					t.Fatalf("executed commands %v != printed commands %v", mutating, printed)
+				want := []string{
+					setupCommand{name: "setcap", args: []string{"cap_net_bind_service=+ep", bin}}.String(),
+					"ufw allow 443/udp",
+					"ufw allow 4053/udp",
 				}
-				if !strings.Contains(out.String(), "verified TCP 443 listener as provider user") {
-					t.Fatalf("missing bind verification output:\n%s", out.String())
+				if !reflect.DeepEqual(mutating, want) {
+					t.Fatalf("executed commands %v, want %v", mutating, want)
+				}
+				if !strings.Contains(text, "tcp 443   ready") || !strings.Contains(text, "urnet-tools restart") {
+					t.Fatalf("missing result lines:\n%s", text)
 				}
 			}
 		})
 	}
-}
-
-func parsePrintedSetupCommands(output string) []string {
-	var cmds []string
-	inBlock := false
-	for _, line := range strings.Split(output, "\n") {
-		if line == "Commands to run:" {
-			inBlock = true
-			continue
-		}
-		if inBlock {
-			if strings.HasPrefix(line, "  ") {
-				cmds = append(cmds, strings.TrimPrefix(line, "  "))
-			} else {
-				break
-			}
-		}
-	}
-	return cmds
 }
 
 func TestExtenderSetupFlagsAndDispatch(t *testing.T) {

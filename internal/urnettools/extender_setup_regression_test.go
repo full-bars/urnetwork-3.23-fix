@@ -140,8 +140,8 @@ func TestExtenderSetup_UDPBusyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected success with UDP busy, got err: %v", err)
 	}
-	if !strings.Contains(stderr.String(), "UDP 443") || !strings.Contains(stderr.String(), "UDP 4053") {
-		t.Fatalf("stderr = %q; expected warnings for UDP 443 and 4053", stderr.String())
+	if !strings.Contains(stdout.String(), "NOT working, used by quic-server (PID 8910)") || !strings.Contains(stdout.String(), "move it off udp 4053") {
+		t.Fatalf("stdout = %q; expected UDP 443 and 4053 to be reported", stdout.String())
 	}
 	if !platformCfg.applyCalled || !platformCfg.verifyCalled {
 		t.Fatalf("apply=%v verify=%v", platformCfg.applyCalled, platformCfg.verifyCalled)

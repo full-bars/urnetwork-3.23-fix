@@ -395,7 +395,7 @@ On a build older than v3.23.0-fix.32.8, an ordinary upgrade could also read `unc
 
 **Fix**: Use the sysctl route instead of the file capability route.
 
-1. Run `urnet-tools extender setup --route=sysctl` on an interactive terminal. Setup prints the recovery steps before it changes anything.
+1. Run `urnet-tools extender setup`. It uses the sysctl route, prints the undo command before it changes anything and removes the leftover capability.
    - If `/etc/sysctl.d/99-urnetwork-extender.conf` existed, setup keeps its prior contents and mode at `/etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork`. Sysctl does not read that name. Recovery restores it with `sudo mv /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork /etc/sysctl.d/99-urnetwork-extender.conf`. If setup created the drop-in, recovery removes it instead.
    - When the prior live value is known, recovery also runs `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=<prior value>`. If it is unknown, recovery prints `sysctl net.ipv4.ip_unprivileged_port_start` and asks you to set the value of your distribution (usually 1024). It never guesses.
    - Setup counts the route as configured only when the live value is at most 443 and a configuration file persists it.

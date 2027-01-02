@@ -142,9 +142,9 @@ func newExtenderCmd() *cobra.Command {
 			"  events            read gossip flight recorder (--since, --kind, --json)\n" +
 			"  about             explain ports, firewall, IPv6, Docker, and persistence\n" +
 			"                    (works with the provider stopped)\n" +
-			"  setup             check port 443, bind rights, and firewall, print exact\n" +
-			"                    commands, and ask for confirmation before changing anything\n" +
-			"                    (accepts -y/--yes, --route=sysctl|capability|skip, --udp53)\n" +
+			"  setup             let the provider use its ports and open the host firewall:\n" +
+			"                    shows what will change and asks once (-y or -f asks nothing)\n" +
+			"                    (also -n/--dry-run, --route=sysctl|capability|skip, --udp53)\n" +
 			"  on | enable       turn the extender on (applies live, persists across restarts)\n" +
 			"  off | disable     turn the extender off (applies live, persists across restarts)\n" +
 			"  secrets [status|set|clear]\n" +
@@ -289,7 +289,7 @@ It is ON by default. Nothing to configure. To change it:
   urnet-tools extender off      turn it off, and keep it off across restarts
   urnet-tools extender on       turn it back on
   urnet-tools extender status   what it is doing right now
-  urnet-tools extender setup    check port 443, binary capability and firewall rules
+  urnet-tools extender setup    let the provider use its ports and open the firewall
 
 PORTS
   tcp 443   REQUIRED. The platform proves this host is an extender by
@@ -299,7 +299,7 @@ PORTS
             log says when it retries, and names what holds the port when the
             host will tell it.
             A non-root provider also needs permission to use a port below
-            1024: sudo setcap cap_net_bind_service=+ep <provider binary>
+            1024: run urnet-tools extender setup.
   udp 443   optional. QUIC carrier.
   udp 4053  optional. DNS carrier.
   udp 53    optional. On Linux, setup --route=sysctl --udp53 can permit any
@@ -316,7 +316,8 @@ PORTS
   Without tcp 443 the extender opens none of the other ports: the platform
   could not list this host anew, so nothing could use them. (A listing the
   platform made earlier stays valid until it expires.) It retries tcp 443
-  every few minutes and opens the rest once it gets it. A hot-swap can race
+  every few minutes and opens the rest once it gets it. A udp port that was
+  busy is retried the same way. A hot-swap can race
   the old process releasing the bind; the retry can delay extender recovery.
   Behind a router the provider also asks it (PCP, NAT-PMP or UPnP IGD) to
   forward tcp 443, udp 443 and udp 4053 for the bound carriers. On by
@@ -333,8 +334,8 @@ HOW IT BECOMES ACTIVE
 
 FIREWALL
   Opening a port in the provider does not open it on the host. Run
-  'urnet-tools extender setup' to inspect the binary capability and host
-  firewall, print the exact commands needed, and apply them after confirmation.
+  'urnet-tools extender setup' to see what would change (port permission and host
+  firewall) and apply it after one confirmation. Add -n to see the commands.
   FreeBSD extender setup is untested this release and prints manual commands
   only; it does not elevate or change the host.
   If you prefer to configure the host firewall manually, allow tcp 443
@@ -377,7 +378,7 @@ WHAT IT EXPOSES
 
 WHERE TO LOOK
   urnet-tools extender status    ports, IPv4 and IPv6, connections now, requests served
-  urnet-tools extender setup     prepare host capability and firewall rules
+  urnet-tools extender setup     let the provider use its ports and open the firewall
   urnet-tools top                the same, live
   urnet-tools logs               every extender line starts with the bridge emoji
   The health line [health][extender] repeats the summary every few minutes.
