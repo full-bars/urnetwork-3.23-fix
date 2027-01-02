@@ -556,6 +556,12 @@ func cmdStatus(args []string) error {
 		// still need one provider to be named.
 		if !jsonMode && !jsonSummaryMode && !briefMode && !detailMode && !liveMode && !hasExplicitTarget(t) && len(providers) > 1 {
 			printProviderSummary(providers, plainMode)
+			for _, each := range providers {
+				if f, ok := serviceFailureOf(each); ok {
+					fmt.Printf("\n%s\n", providerLabel(each))
+					f.print()
+				}
+			}
 			return nil
 		}
 		return err
@@ -592,6 +598,7 @@ func cmdStatus(args []string) error {
 			return err
 		}
 		printStatusVerdict(p, plainMode)
+		printServiceFailure(p)
 		printRejectedOverridesWarning(p)
 		printLiveBlock(p, plainMode)
 		printExtenderBlock(p)
@@ -601,7 +608,11 @@ func cmdStatus(args []string) error {
 		return runStatusLiveFn(p, interval, plainMode)
 	}
 	// Default: the one-screen summary.
-	return renderStatusSummary(p, plainMode)
+	if err := renderStatusSummary(p, plainMode); err != nil {
+		return err
+	}
+	printServiceFailure(p)
+	return nil
 }
 
 // errUnexpectedPositional rejects a bare argument. A command that picks its

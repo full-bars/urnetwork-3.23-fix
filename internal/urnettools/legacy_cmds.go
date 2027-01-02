@@ -192,9 +192,11 @@ func cmdStart(args []string, force, dryRun bool) error {
 	fmt.Printf("starting %s...\n", providerLabel(p))
 	if err := unitCommand(p, "start"); err != nil {
 		fmt.Printf("FAILED to start %s: %v\n", providerLabel(p), err)
+		printControlFailure(p, err)
 		return err
 	}
 	fmt.Printf("started %s\n", providerLabel(p))
+	printServiceFailure(p)
 	return nil
 }
 
@@ -213,10 +215,13 @@ func startDefaultAfterEmptyDiscovery(args []string, dryRun bool, selectionErr er
 		return true, nil
 	}
 	fmt.Println("starting urnetwork.service (default user unit)...")
+	unit := Provider{Unit: "urnetwork.service", User: currentUserName()}
 	if err := startDefaultUserUnitFn(); err != nil {
+		printControlFailure(unit, err)
 		return true, fmt.Errorf("start urnetwork.service: %w", err)
 	}
 	fmt.Println("started urnetwork.service")
+	printServiceFailure(unit)
 	return true, nil
 }
 
@@ -429,9 +434,11 @@ func cmdRestart(args []string, force, dryRun bool) error {
 	fmt.Printf("restarting %s...\n", providerLabel(p))
 	if err := unitCommand(p, "restart"); err != nil {
 		fmt.Printf("FAILED to restart %s: %v\n", providerLabel(p), err)
+		printControlFailure(p, err)
 		return err
 	}
 	fmt.Printf("restarted %s\n", providerLabel(p))
+	printServiceFailure(p)
 	warnLifecycleLinger(p)
 	return nil
 }

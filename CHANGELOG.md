@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Service errors
+
+- **A failed service says why.** On Linux with systemd, `urnet-tools start`, `restart`, `update` and `status` now add a plain reason and one next step when the provider service fails, for example when the provider file can't run or the system ran out of memory. The same two lines appear in the events panel of `top`. Other systems show the same output as before.
+
 ### Extender
 
 - **`urnet-tools extender setup` is easier.** On Linux there is no menu now. Setup shows what it will change, asks once (`Continue? [Y/n]`) and prints what works. It uses the sysctl setting, which lets other local users open ports 443 and above, and prints the undo command. It removes the file capability of an earlier setup in the same step. `--route=capability` and `--route=skip` still work. `-y` and `-f` ask nothing.

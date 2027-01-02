@@ -189,6 +189,17 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 
 ---
 
+## When the service fails
+
+On Linux with systemd, `start`, `restart`, `update` and `status` add two lines when the provider service is failing. `top` puts the same two lines in its events panel.
+
+```
+why: The provider file can't run on this machine (203/EXEC).
+next: run the installer again to download a fresh copy.
+```
+
+The reason comes from what `systemctl show` reports and from the exit code of `systemctl`. The provider log is not read. A result with no plain wording is shown as systemd reports it, with the command that reads the log. OpenRC, FreeBSD, OpenBSD, macOS and Windows show the same output as before.
+
 ## Pages
 
 `urnet-tools top` groups its graph screens into pages. The Overview page is the dashboard and it is what `top` opens. The strip under the title lists the pages the provider has data for, and the page on screen is marked:

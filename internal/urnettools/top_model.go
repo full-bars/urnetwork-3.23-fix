@@ -235,6 +235,9 @@ type topModel struct {
 	nextRetry time.Time
 	lastErr   string
 	events    []topEvent
+	// shownFailure is the service failure already in the Events panel, cleared
+	// when the provider answers again or another one is selected.
+	shownFailure serviceFailure
 	// actionSeq is the newest provider action already shown as an event and
 	// actionRun names the provider process it came from. A new process starts its
 	// numbering again, so a change of run resets the count.
@@ -957,6 +960,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 		took = now.Sub(m.lastFetch)
 	}
 	m.answered(now, took)
+	m.shownFailure = serviceFailure{}
 	prev := m.snap
 	if m.conn == topDisconnected && prev != nil {
 		m.addEvent(now, fmt.Sprintf("reconnected after %s", tui.Duration(now.Sub(m.downSince))), topGood)
@@ -1617,6 +1621,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.shownFailure = serviceFailure{}
 	m.panelCPU, m.panelCPUAt, m.panelCPUFailure = nil, time.Time{}, ""
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""

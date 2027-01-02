@@ -476,6 +476,7 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 			// Continue the batch; report all failures at the end rather
 			// than aborting mid-fleet.
 			fmt.Fprintf(os.Stderr, "update %s failed: %v\n", providerLabel(p), err)
+			printServiceFailure(p)
 			failures++
 		} else {
 			warnLifecycleLinger(p)
