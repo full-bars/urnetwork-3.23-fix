@@ -219,6 +219,11 @@ type extenderRoleConfig struct {
 	// configurePortMapper, when set, adjusts the mapper's settings before it is
 	// built. Tests install fake routers and a clock through it.
 	configurePortMapper func(*portmap.PortMapperSettings)
+	// now, udpRetryLog and onCarriersChanged are optional test seams; nil uses
+	// time.Now, tlog and no hook.
+	now               func() time.Time
+	udpRetryLog       func(line string)
+	onCarriersChanged func()
 }
 
 // extenderAllowedHostsFromEnv reads the comma-separated forward allow list.
@@ -445,6 +450,9 @@ type extenderRole struct {
 	carrierSig      string
 	// when the "tcp 443 is still held" reminder was last written
 	lastTcpReminder time.Time
+	// latest bind errors and reminder state for udp ports retried after start
+	udpRetryErrors map[int]error
+	udpRetryStates map[int]*extenderUdpRetryState
 	// carrier losses and recoveries, logged once per window
 	// (extender_carrier_summary.go)
 	carrierSummary *extenderCarrierSummary
@@ -514,6 +522,8 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		carriers:                 map[string]bool{},
 		listenErrors:             map[string]string{},
 		udpPortReasons:           map[int]string{},
+		udpRetryErrors:           map[int]error{},
+		udpRetryStates:           map[int]*extenderUdpRetryState{},
 		baseServiceCounts:        map[string]uint64{},
 		baseServedCounts:         map[string]uint64{},
 		baseRefusalCounts:        map[string]uint64{},
@@ -688,11 +698,28 @@ func (r *extenderRole) run() {
 		var tcpServer *extender.ExtenderServer
 		var tcpErr chan error
 
+		// Any configured, enabled udp port that failed to bind at start is
+		// retried on the same interval on its own server, so rebinding it never
+		// interrupts carriers already serving.
+		configuredUdp := r.configuredUdpPorts()
+		primaryOwnedUdp := r.recordPrimaryUdpState(primary, configuredUdp)
+		udpServers := map[int]*extender.ExtenderServer{}
+		udpServerDoneC := make(chan extenderUdpServerExit, len(configuredUdp)+1)
+		udpTimer := time.NewTimer(r.config.retryInterval)
+		udpRetryC := udpTimer.C
+		if len(missingUdpPorts(configuredUdp, primaryOwnedUdp, udpServers)) == 0 {
+			if !udpTimer.Stop() {
+				<-udpTimer.C
+			}
+			udpRetryC = nil
+		}
+
 	inner:
 		for {
 			select {
 			case <-r.ctx.Done():
 				tcpTimer.Stop()
+				udpTimer.Stop()
 				return
 			case <-r.carriersChangedC:
 				r.mu.Lock()
@@ -717,6 +744,52 @@ func (r *extenderRole) run() {
 					}
 				}
 				tcpTimer.Reset(r.config.retryInterval)
+			case <-udpRetryC:
+				missing := missingUdpPorts(configuredUdp, primaryOwnedUdp, udpServers)
+				recovered := false
+				for _, spec := range missing {
+					if r.ctx.Err() != nil {
+						udpTimer.Stop()
+						tcpTimer.Stop()
+						return
+					}
+					srv := r.startUdpRetry(spec, udpServerDoneC)
+					if srv != nil {
+						udpServers[spec.port] = srv
+						r.mu.Lock()
+						delete(r.udpRetryErrors, spec.port)
+						delete(r.udpRetryStates, spec.port)
+						r.servers = append(r.servers, srv)
+						r.refreshLocked()
+						r.mu.Unlock()
+						r.logUdpRetry(fmt.Sprintf("🌉✅ [extender] udp %d (%s) is bound again\n",
+							spec.port, connect.ExtenderCarrierForConnectMode(spec.mode)))
+						recovered = true
+					}
+				}
+				if recovered {
+					r.reconcileDiscovery()
+					r.reconcilePortMapping()
+					r.publishStatus("udp carrier recovered")
+				}
+				if len(missingUdpPorts(configuredUdp, primaryOwnedUdp, udpServers)) > 0 {
+					udpTimer.Reset(r.config.retryInterval)
+					udpRetryC = udpTimer.C
+				} else {
+					udpRetryC = nil
+				}
+			case exit := <-udpServerDoneC:
+				if udpServers[exit.port] == exit.server {
+					delete(udpServers, exit.port)
+					r.retireServer(exit.server)
+					r.reconcileDiscovery()
+					r.reconcilePortMapping()
+					r.publishStatus(fmt.Sprintf("udp %d carrier ended", exit.port))
+					if udpRetryC == nil {
+						udpTimer.Reset(r.config.retryInterval)
+						udpRetryC = udpTimer.C
+					}
+				}
 			case err := <-tcpErr:
 				if tcpServer != nil {
 					r.retireServer(tcpServer)
@@ -730,6 +803,7 @@ func (r *extenderRole) run() {
 				tcpTimer.Reset(r.config.retryInterval)
 			case err := <-primaryErr:
 				tcpTimer.Stop()
+				udpTimer.Stop()
 				r.retireServer(primary)
 				// the recovered tcp carrier holds 443 too: retiring only the
 				// primary would leave it orphaned and the restart in EADDRINUSE
@@ -738,7 +812,13 @@ func (r *extenderRole) run() {
 					tcpServer = nil
 					tcpErr = nil
 				}
+				for port, srv := range udpServers {
+					r.retireServer(srv)
+					delete(udpServers, port)
+				}
 				r.mu.Lock()
+				r.udpRetryErrors = map[int]error{}
+				r.udpRetryStates = map[int]*extenderUdpRetryState{}
 				r.note = fmt.Sprintf("primary serve ended: %v", err)
 				r.mu.Unlock()
 				r.publishStatus("primary ended")
@@ -922,11 +1002,15 @@ func (r *extenderRole) remindTcpStillHeld(err error) {
 }
 
 // notifyActivatorOfCarriers tells the activation loop when the set of bound
-// carriers changed: the return of tcp 443 wakes the families that were held for
-// it, any other change makes the next pass re-offer the carriers. Called after
-// the role refreshed its carriers, outside r.mu.
-func (r *extenderRole) notifyActivatorOfCarriers(carriers []string) {
-	signature := strings.Join(carriers, ",")
+// carriers or dns ports changed: the return of tcp 443 wakes the families that
+// were held for it, any other change makes the next pass re-offer the carriers.
+// Called after the role refreshed its carriers, outside r.mu.
+func (r *extenderRole) notifyActivatorOfCarriers(carriers []string, dnsPorts []int) {
+	dnsParts := make([]string, len(dnsPorts))
+	for i, port := range dnsPorts {
+		dnsParts[i] = fmt.Sprint(port)
+	}
+	signature := strings.Join(carriers, ",") + "|" + strings.Join(dnsParts, ",")
 	r.mu.Lock()
 	known := r.carrierSigKnown
 	previous := r.carrierSig
@@ -934,10 +1018,17 @@ func (r *extenderRole) notifyActivatorOfCarriers(carriers []string) {
 	r.carrierSig = signature
 	activator := r.activator
 	r.mu.Unlock()
-	if activator == nil || !known || previous == signature {
+	if !known || previous == signature {
 		return
 	}
-	hadTcp := strings.Contains(previous, connect.ExtenderCarrierTcp)
+	if r.config.onCarriersChanged != nil {
+		r.config.onCarriersChanged()
+	}
+	if activator == nil {
+		return
+	}
+	prevCarriers, _, _ := strings.Cut(previous, "|")
+	hadTcp := strings.Contains(prevCarriers, connect.ExtenderCarrierTcp)
 	hasTcp := slices.Contains(carriers, connect.ExtenderCarrierTcp)
 	if hasTcp && !hadTcp {
 		importantLogf("🌉✅ [extender] tcp 443 is bound again: asking the platform to list this host now.\n")
@@ -945,6 +1036,268 @@ func (r *extenderRole) notifyActivatorOfCarriers(carriers []string) {
 		return
 	}
 	activator.CarriersChanged()
+}
+
+type extenderUdpPortSpec struct {
+	port int
+	mode connect.ExtenderConnectMode
+}
+
+type extenderUdpRetryState struct {
+	retries    int64
+	lastReason string
+	lastLogged time.Time
+}
+
+type extenderUdpServerExit struct {
+	port   int
+	server *extender.ExtenderServer
+	err    error
+}
+
+func (r *extenderRole) clockNow() time.Time {
+	if r.config.now != nil {
+		return r.config.now()
+	}
+	return time.Now()
+}
+
+func (r *extenderRole) logUdpRetry(line string) {
+	if r.config.udpRetryLog != nil {
+		r.config.udpRetryLog(line)
+		return
+	}
+	tlog("%s", line)
+}
+
+// configuredUdpPorts returns the enabled udp carrier ports this role should
+// serve, sorted by port. Mirrors ExtenderServer.listenPorts for dns 53.
+func (r *extenderRole) configuredUdpPorts() []extenderUdpPortSpec {
+	byPort := map[int]connect.ExtenderConnectMode{}
+	for port, modes := range r.config.ports {
+		if slices.Contains(modes, connect.ExtenderConnectModeQuic) {
+			if port == connect.ExtenderTcpPort && r.config.disabledCarriers["udp 443"] {
+				continue
+			}
+			byPort[port] = connect.ExtenderConnectModeQuic
+		} else if slices.Contains(modes, connect.ExtenderConnectModeDns) {
+			if port == connect.ExtenderDnsPort && r.config.disabledCarriers["dns 4053"] {
+				continue
+			}
+			if port == connect.DefaultDnsPort && r.config.disabledCarriers["dns 53"] {
+				continue
+			}
+			byPort[port] = connect.ExtenderConnectModeDns
+		}
+	}
+	if r.config.dnsPrivilegedPort && !r.config.disabledCarriers["dns 53"] {
+		hasDns := false
+		for _, mode := range byPort {
+			if mode == connect.ExtenderConnectModeDns {
+				hasDns = true
+				break
+			}
+		}
+		if hasDns {
+			if _, exists := byPort[connect.DefaultDnsPort]; !exists {
+				byPort[connect.DefaultDnsPort] = connect.ExtenderConnectModeDns
+			}
+		}
+	}
+	ports := slices.Sorted(maps.Keys(byPort))
+	specs := make([]extenderUdpPortSpec, 0, len(ports))
+	for _, port := range ports {
+		specs = append(specs, extenderUdpPortSpec{port: port, mode: byPort[port]})
+	}
+	return specs
+}
+
+// recordPrimaryUdpState records which configured udp ports the primary server
+// bound at start (and therefore supervises itself), and seeds the retry log
+// state for any udp port that failed at start so the first retry does not
+// immediately repeat the initial bind error.
+func (r *extenderRole) recordPrimaryUdpState(primary *extender.ExtenderServer, configured []extenderUdpPortSpec) map[int]bool {
+	owned := map[int]bool{}
+	carriers := primary.Carriers()
+	dnsPorts := primary.DnsPorts()
+	udpErrs := primary.UdpPortListenErrors()
+	now := r.clockNow()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, spec := range configured {
+		bound := false
+		switch spec.mode {
+		case connect.ExtenderConnectModeQuic:
+			bound = slices.Contains(carriers, connect.ExtenderCarrierQuic)
+		case connect.ExtenderConnectModeDns:
+			bound = slices.Contains(dnsPorts, spec.port)
+		}
+		if bound {
+			owned[spec.port] = true
+			continue
+		}
+		if err := udpErrs[spec.port]; err != nil {
+			r.udpRetryStates[spec.port] = &extenderUdpRetryState{
+				lastReason: extender.ClassifyBindError(err),
+				lastLogged: now,
+			}
+		}
+	}
+	return owned
+}
+
+func missingUdpPorts(configured []extenderUdpPortSpec, primaryOwned map[int]bool, udpServers map[int]*extender.ExtenderServer) []extenderUdpPortSpec {
+	var missing []extenderUdpPortSpec
+	for _, spec := range configured {
+		if primaryOwned[spec.port] || udpServers[spec.port] != nil {
+			continue
+		}
+		missing = append(missing, spec)
+	}
+	return missing
+}
+
+// startUdpRetry binds one missing udp port and serves it on its own server.
+// Called only from the retry timer, so attempts are at least retryInterval
+// apart and never interrupt carriers already serving.
+func (r *extenderRole) startUdpRetry(spec extenderUdpPortSpec, doneC chan<- extenderUdpServerExit) *extender.ExtenderServer {
+	held, err := r.config.listenPacket("udp", fmt.Sprintf(":%d", spec.port))
+	if err != nil {
+		if held != nil {
+			held.Close()
+		}
+		r.recordUdpRetryFailure(spec, err)
+		return nil
+	}
+	server, err := r.newUdpRetryServer(spec, held)
+	if err != nil {
+		held.Close()
+		r.mu.Lock()
+		r.note = fmt.Sprintf("udp %d retry server: %v", spec.port, err)
+		r.mu.Unlock()
+		return nil
+	}
+	errCh := make(chan error, 1)
+	go connect.HandleError(func() {
+		err := server.ListenAndServe()
+		errCh <- err
+		select {
+		case doneC <- extenderUdpServerExit{port: spec.port, server: server, err: err}:
+		case <-r.ctx.Done():
+		}
+	}, r.cancel)
+	select {
+	case <-server.Listening():
+		return server
+	case err := <-errCh:
+		server.CloseAndWait()
+		if err != nil {
+			r.mu.Lock()
+			r.note = fmt.Sprintf("udp %d retry server ended: %v", spec.port, err)
+			r.mu.Unlock()
+		}
+		return nil
+	case <-r.ctx.Done():
+		server.CloseAndWait()
+		return nil
+	}
+}
+
+func (r *extenderRole) newUdpRetryServer(spec extenderUdpPortSpec, held net.PacketConn) (*extender.ExtenderServer, error) {
+	r.mu.Lock()
+	seed := slices.Clone(r.keySeed)
+	r.mu.Unlock()
+	if len(seed) == 0 {
+		return nil, errors.New("extender identity seed is missing")
+	}
+
+	settings := extender.DefaultExtenderSettings()
+	settings.IdentityKeySeed = seed
+	settings.ProbePeerVerifier = r.verifyProbePeer
+	// Only bind this single udp port; never widen to dns 53 or claim webrtc.
+	settings.DnsPrivilegedPort = false
+	settings.WebRtcCarrier = false
+	var server *extender.ExtenderServer
+	settings.ListenErrorHandler = func(carrier string, err error) {
+		r.carrierListenFailed(server, carrier, err)
+	}
+	settings.CarriersChangeHandler = func() {
+		r.observeCarriers()
+		select {
+		case r.carriersChangedC <- struct{}{}:
+		default:
+		}
+	}
+	var heldMu sync.Mutex
+	settings.ListenPacket = func(network string, address string) (net.PacketConn, error) {
+		heldMu.Lock()
+		packetConn := held
+		held = nil
+		heldMu.Unlock()
+		if packetConn != nil {
+			return packetConn, nil
+		}
+		return r.config.listenPacket(network, address)
+	}
+	settings.DialContext = connect.PlatformDialContext(r.config.forwardDialer.DialContext)
+	settings.DialPacketContext = settings.DialContext
+	server = extender.NewExtenderServer(
+		r.ctx,
+		r.allowedSecretsCopy(),
+		r.config.allowedHosts,
+		map[int][]connect.ExtenderConnectMode{
+			spec.port: {spec.mode},
+		},
+		r.config.forwardDialer,
+		settings,
+	)
+	return server, nil
+}
+
+// recordUdpRetryFailure updates the port's error class and logs once when the
+// failure state changes, then reminds no more often than
+// extenderTcpReminderInterval. A permission failure is not repeated.
+func (r *extenderRole) recordUdpRetryFailure(spec extenderUdpPortSpec, err error) {
+	now := r.clockNow()
+	reason := extender.ClassifyBindError(err)
+	carrier := connect.ExtenderCarrierForConnectMode(spec.mode)
+
+	r.mu.Lock()
+	r.udpRetryErrors[spec.port] = err
+	r.udpPortReasons[spec.port] = reason
+	if !r.carriers[carrier] {
+		r.listenErrors[carrier] = err.Error()
+	}
+	st := r.udpRetryStates[spec.port]
+	if st == nil {
+		st = &extenderUdpRetryState{}
+		r.udpRetryStates[spec.port] = st
+	}
+	st.retries += 1
+	tries := st.retries
+	stateChanged := st.lastReason != reason
+	// a missing permission does not pass by itself: say it once, never remind
+	due := reason != extender.BindFailurePermissionDenied &&
+		(st.lastLogged.IsZero() || now.Sub(st.lastLogged) >= extenderTcpReminderInterval)
+	shouldLog := stateChanged || due
+	if shouldLog {
+		st.lastReason = reason
+		st.lastLogged = now
+	}
+	r.mu.Unlock()
+
+	if !shouldLog {
+		return
+	}
+	next := clockLabel(now.Add(r.config.retryInterval))
+	if reason == extender.BindFailurePermissionDenied {
+		r.logUdpRetry(fmt.Sprintf("🌉⚠️ [extender] udp %d (%s) unavailable after %d retries (%v); needs CAP_NET_BIND_SERVICE or root. Next attempt at %s.\n",
+			spec.port, carrier, tries, err, next))
+		return
+	}
+	r.logUdpRetry(fmt.Sprintf("🌉⚠️ [extender] udp %d (%s) still unavailable after %d retries (%v). Next attempt at %s.\n",
+		spec.port, carrier, tries, err, next))
 }
 
 // ports returns the carrier map for one server. Without a held tcp listener
@@ -1272,9 +1625,22 @@ func (r *extenderRole) refreshLocked() {
 			udpPortReasons[port] = extender.ClassifyBindError(err)
 		}
 	}
+	for port, err := range r.udpRetryErrors {
+		if err != nil {
+			udpPortReasons[port] = extender.ClassifyBindError(err)
+		}
+	}
 	// a port that bound on any server has no failure
 	for port := range dnsPorts {
 		delete(udpPortReasons, port)
+	}
+	if carriers[connect.ExtenderCarrierQuic] {
+		delete(udpPortReasons, connect.ExtenderTcpPort)
+		for port, modes := range r.config.ports {
+			if slices.Contains(modes, connect.ExtenderConnectModeQuic) {
+				delete(udpPortReasons, port)
+			}
+		}
 	}
 	r.udpPortReasons = udpPortReasons
 	for carrier := range carriers {
@@ -1625,7 +1991,7 @@ func (r *extenderRole) sampleCarrierRates(now time.Time) {
 func (r *extenderRole) publishStatus(note string) {
 	r.observeCarriers()
 	snapshot := r.snapshot()
-	r.notifyActivatorOfCarriers(snapshot.Carriers)
+	r.notifyActivatorOfCarriers(snapshot.Carriers, snapshot.DnsPorts)
 	summary := extenderRoleSummary(snapshot)
 	policy := r.forwardPolicySummary()
 

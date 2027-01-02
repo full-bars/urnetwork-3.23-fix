@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Extender
+
+- **UDP extender ports recover without a restart.** When UDP 443, UDP 4053 or UDP 53 fails to bind at start, the extender now retries the missing port every 3 minutes without interrupting carriers already serving, then refreshes status, port mapping and activation. A port refused for lack of permission logs once per state and reminds no more often than every 30 minutes.
+
 ### Updates
 
 - **`urnet-tools` reaches the new provider right after an update.** After a zero-downtime handoff on Linux, the old provider process stays for up to 30 seconds. An update run in that window could signal the old process, report that the handoff was not confirmed, and leave the previous version running. The tool now picks the process that owns the control socket. If an older `urnet-tools` shows this, or reports `2 providers found` for one unit, wait 30 seconds and run the command again.
