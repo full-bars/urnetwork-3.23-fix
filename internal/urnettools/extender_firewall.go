@@ -30,6 +30,8 @@ type FirewallStatus struct {
 	SuggestedRules  []string       `json:"suggested_rules"`
 	AppliedRules    []string       `json:"applied_rules,omitempty"`
 	Message         string         `json:"message"`
+	// Unreadable means a firewalld query failed, as it may without root.
+	Unreadable bool `json:"-"`
 }
 
 // FirewallManager provides firewall detection and rule configuration.
@@ -65,10 +67,16 @@ func (fm *FirewallManager) Detect() FirewallStatus {
 	}
 }
 
-func (fm *FirewallManager) detectLinux() FirewallStatus {
+func (fm *FirewallManager) detectLinux() (status FirewallStatus) {
+	// a failed --state says nothing about firewalld unless it says "not running"
+	stateUnreadable := false
+	defer func() { status.Unreadable = status.Unreadable || stateUnreadable }()
+
 	// 1. firewalld
 	if _, err := fm.LookPath("firewall-cmd"); err == nil {
-		if out, err := fm.ExecCmd("firewall-cmd", "--state"); err == nil && strings.TrimSpace(string(out)) == "running" {
+		out, err := fm.ExecCmd("firewall-cmd", "--state")
+		stateUnreadable = err != nil && !strings.Contains(string(out), "not running")
+		if err == nil && strings.TrimSpace(string(out)) == "running" {
 			planned, planErr := extenderFirewalldPlan(fm.ExecCmd)
 			open := planErr == nil && len(planned) == 0
 			var rules []string
@@ -88,6 +96,7 @@ func (fm *FirewallManager) detectLinux() FirewallStatus {
 				PlannedCommands: planned,
 				SuggestedRules:  rules,
 				Message:         msg,
+				Unreadable:      planErr != nil,
 			}
 		}
 	}

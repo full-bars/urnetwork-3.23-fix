@@ -252,3 +252,75 @@ func TestExtenderSetupPrintedSudoCommandAddsNoApproval(t *testing.T) {
 		})
 	}
 }
+
+// A firewalld query that fails without root says nothing about the rules, so a
+// host that looks configured still has to be checked with root.
+func TestExtenderSetupUnreadableFirewalldElevates(t *testing.T) {
+	flowProvider(t)
+	oldTTY := stdinIsInteractiveOverride
+	stdinIsInteractiveOverride = func() bool { return true }
+	t.Cleanup(func() { stdinIsInteractiveOverride = oldTTY })
+	for _, tc := range []struct {
+		name, state, query string
+		stateErr           bool
+		wantElevate        bool
+	}{
+		{"port query refused", "running", "Authorization failed.", false, true},
+		{"state query refused", "Authorization failed.", "", true, true},
+		{"firewalld stopped", "not running", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			h := &flowHost{live: "443"}
+			opts := h.options(&out)
+			opts.IsRoot = func() bool { return false }
+			opts.LookPath = func(string) (string, error) { return "/usr/bin/sudo", nil }
+			opts.ElevateFunc = func(args []string) error { h.elevatedArgs = args; return nil }
+			opts.Argv = []string{"extender", "setup"}
+			cfg := opts.PlatformCfg.(*SystemPlatformConfigurer)
+			read := cfg.ReadFile
+			cfg.ReadFile = func(path string) ([]byte, error) {
+				if path == extenderSysctlDropin {
+					return []byte(extenderSysctlContent), nil
+				}
+				return read(path)
+			}
+			opts.FirewallMgr = &FirewallManager{Platform: "linux",
+				LookPath: func(name string) (string, error) {
+					if name == "firewall-cmd" {
+						return name, nil
+					}
+					return "", os.ErrNotExist
+				},
+				ExecCmd: func(_ string, args ...string) ([]byte, error) {
+					switch args[0] {
+					case "--state":
+						if tc.stateErr {
+							return []byte(tc.state), errors.New("exit 1")
+						}
+						return []byte(tc.state), nil
+					case "--get-default-zone":
+						return []byte("public\n"), nil
+					}
+					return []byte(tc.query), errors.New("exit 1")
+				},
+			}
+			if err := RunExtenderSetup(opts); err != nil {
+				t.Fatalf("err=%v output:\n%s", err, out.String())
+			}
+			if (h.elevatedArgs != nil) != tc.wantElevate || len(h.mutations) != 0 {
+				t.Fatalf("args=%v mutations=%v output:\n%s", h.elevatedArgs, h.mutations, out.String())
+			}
+
+			out.Reset()
+			opts.DryRun = true
+			h.elevatedArgs = nil
+			if err := RunExtenderSetup(opts); err != nil {
+				t.Fatalf("dry run: %v", err)
+			}
+			if h.elevatedArgs != nil || strings.Contains(out.String(), "cannot be read without root, so its rules are not checked") != tc.wantElevate {
+				t.Fatalf("dry run args=%v output:\n%s", h.elevatedArgs, out.String())
+			}
+		})
+	}
+}
